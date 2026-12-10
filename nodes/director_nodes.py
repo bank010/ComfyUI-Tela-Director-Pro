@@ -1,19 +1,15 @@
-"""Simple, focused nodes: Director (t2v/i2v/ref2v + pins swap), TextToVideo, ImageToVideo, ReferenceToVideo, ShotGroup."""
+"""Simple, focused nodes with comprehensive parameter tooltips: Director, TextToVideo, ImageToVideo, ReferenceToVideo, ShotGroup."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 
 from ..core.plan import (
-    DEFAULT_FRAMES,
-    MAX_FRAMES,
-    MIN_FRAMES,
     ShotSpec,
     TimelineLayout,
     frames_for_seconds,
     parse_timeline_data,
     snap_canvas,
-    validate_frames,
 )
 from ..core.runner import execute_shots
 
@@ -29,6 +25,32 @@ DIRECTOR_TASK_CHOICES = [
 ]
 CONTINUITY_CHOICES = ["关闭", "上一段末帧", "上一段尾部引导"]
 CONTINUITY_MAP = {"关闭": "off", "上一段末帧": "last_frame", "上一段尾部引导": "tail_guide"}
+
+_COMMON_MODEL_TOOLTIPS = {
+    "model": "主扩散模型：接 ComfyUI 官方 UNETLoader（支持串接 LoraLoaderModelOnly）。Ref2V 选 ref2va 权重，I2V/T2V 选 fl2va 权重。",
+    "clip": "文本/视觉编码器：接 ComfyUI 官方 CLIPLoader（type 必须选择 minimax）。",
+    "video_vae": "视频 VAE：接 ComfyUI 官方 VAELoader（如 minimax_h3_video_vae_int8_convrot 或 fp16）。",
+    "audio_vae": "音频 VAE：接 ComfyUI 官方 VAELoader（必须为 minimax_h3_audio_vae_fp32，否则无声或参考编码失败）。",
+}
+
+_COMMON_PARAM_TOOLTIPS = {
+    "width": "输出画面宽度（像素，自动对齐为 32 的倍数）。竖屏常用 480（快速）或 736（高清），横屏 864 / 1312。",
+    "height": "输出画面高度（像素，自动对齐为 32 的倍数）。竖屏常用 864（快速）或 1312（高清），横屏 480 / 736。",
+    "seconds": "视频时长（秒，支持小数如 1.5、3.2），内部按当前帧率自动换算为最接近的 17k+5 帧数。",
+    "frame_rate": "输出帧率（FPS，默认 24.0；支持 1~120 自定义，并输出给 CreateVideo 封装成片）。",
+    "sampler": "采样器算法：euler=通用首选；lcm=配合Pika等LCM加速LoRA；pika_6=固定6步Pika预设；lightx2v_8=固定8步Turbo预设；res_multistep=高精度多步；piflow=pi-H3专用。",
+    "scheduler": "噪声调度器：default=使用Tela/采样器内置默认日程；选 simple/karras/exponential 等则会按下方 video_shift 生成对应 sigma 序列（使用 pika_6/lightx2v_8 时请保持 default）。",
+    "steps": "去噪步数：配合 4 步加速 LoRA 填 4；8 步 LoRA 填 8；不用加速 LoRA 跑底模建议 25~32。",
+    "cfg": "提示词引导强度：使用加速 LoRA 时一般填 1.0；无加速 LoRA 的底模可调到 4.5~5.0。",
+    "seed": "随机种子：固定值可复现画面，配合下方生成后控制可设每次随机。",
+    "video_shift": "视频流匹配时间偏移（Shift）：Ref2V 推荐 12.0，I2V/T2V 推荐 6.0。值越大高噪阶段停留越久、构图越稳。",
+    "audio_shift": "音频流匹配时间偏移（Shift）：默认 3.0，控制生成音频与画面的节拍对齐。",
+    "attention": "注意力模式：spark=稀疏注意力（显著提速且防背景闪烁，推荐）；default=由运行时自动决定；dense=全量密集注意力。",
+    "accel_mode": "额外加速方案：ref_cache_auto=DnA参考KV复用（Ref2V推荐）；tea_cache=多步TeaCache跳步（25步底模推荐）；tea+ref_cache=双开；taylor/reuse=预测或块复用；none=关闭。",
+    "audio_mode": "声音模式：generate=模型生成配音/音效（单段音频可作音色参考）；forced=原封不动保留参考视频或单条音频的原声；none=静音。",
+    "sigmas": "可选：直接接入外部 ManualSigmas 等节点输出的 SIGMAS 序列（接入后会覆盖 scheduler 和 steps）。",
+    "runtime_cfg": "可选：接入 Tela Pro Runtime Settings 节点，精细覆盖显存上限、量化精度与缓存阈值。",
+}
 
 
 def _resolve_accel(attention: str, accel_mode: str, rt: dict) -> tuple[str, str, float, str]:
@@ -54,6 +76,7 @@ class TelaProTextToVideo:
     """文生视频 (T2V)：纯提示词生成有声视频，接入 ComfyUI 官方 MODEL/CLIP/VAE。"""
 
     CATEGORY = "TelaDirectorPro"
+    DESCRIPTION = "单段文生视频（T2V）：只用提示词即可同时生成画面与同步立体声音频。"
     FUNCTION = "run"
     RETURN_TYPES = ("IMAGE", "AUDIO", "LATENT", "FLOAT", "INT", "STRING")
     RETURN_NAMES = ("images", "audio", "latent", "fps", "frame_count", "report")
@@ -62,29 +85,29 @@ class TelaProTextToVideo:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "model": ("MODEL", {"tooltip": "UNETLoader (FL2VA / T2VA)"}),
-                "clip": ("CLIP", {"tooltip": "CLIPLoader (type=minimax)"}),
-                "video_vae": ("VAE", {"tooltip": "VAELoader (video_vae)"}),
-                "audio_vae": ("VAE", {"tooltip": "VAELoader (audio_vae_fp32)"}),
-                "width": ("INT", {"default": 480, "min": 64, "max": 4096, "step": 32}),
-                "height": ("INT", {"default": 864, "min": 64, "max": 4096, "step": 32}),
-                "seconds": ("FLOAT", {"default": 3.0, "min": 0.2, "max": 600.0, "step": 0.1}),
-                "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5}),
-                "sampler": (SAMPLER_CHOICES, {"default": "euler"}),
-                "scheduler": (SCHEDULER_CHOICES, {"default": "default"}),
-                "steps": ("INT", {"default": 8, "min": 1, "max": 100}),
-                "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1}),
-                "seed": ("INT", {"default": 7, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True}),
-                "prompt": ("STRING", {"default": "", "multiline": True}),
+                "model": ("MODEL", {"tooltip": "UNETLoader（推荐 FL2VA / T2VA 权重，可串 LoraLoaderModelOnly）。"}),
+                "clip": ("CLIP", {"tooltip": _COMMON_MODEL_TOOLTIPS["clip"]}),
+                "video_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["video_vae"]}),
+                "audio_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["audio_vae"]}),
+                "width": ("INT", {"default": 480, "min": 64, "max": 4096, "step": 32, "tooltip": _COMMON_PARAM_TOOLTIPS["width"]}),
+                "height": ("INT", {"default": 864, "min": 64, "max": 4096, "step": 32, "tooltip": _COMMON_PARAM_TOOLTIPS["height"]}),
+                "seconds": ("FLOAT", {"default": 3.0, "min": 0.2, "max": 600.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["seconds"]}),
+                "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5, "tooltip": _COMMON_PARAM_TOOLTIPS["frame_rate"]}),
+                "sampler": (SAMPLER_CHOICES, {"default": "euler", "tooltip": _COMMON_PARAM_TOOLTIPS["sampler"]}),
+                "scheduler": (SCHEDULER_CHOICES, {"default": "default", "tooltip": _COMMON_PARAM_TOOLTIPS["scheduler"]}),
+                "steps": ("INT", {"default": 8, "min": 1, "max": 100, "tooltip": _COMMON_PARAM_TOOLTIPS["steps"]}),
+                "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["cfg"]}),
+                "seed": ("INT", {"default": 7, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True, "tooltip": _COMMON_PARAM_TOOLTIPS["seed"]}),
+                "prompt": ("STRING", {"default": "", "multiline": True, "tooltip": "画面、运镜、人物动作及声音/台词描述；说话台词可用 <d>[Language] 台词 </d> 语法。"}),
             },
             "optional": {
-                "video_shift": ("FLOAT", {"default": 6.0, "min": 1.0, "max": 24.0, "step": 0.1}),
-                "audio_shift": ("FLOAT", {"default": 3.0, "min": 0.1, "max": 24.0, "step": 0.1}),
-                "attention": (ATTENTION_CHOICES, {"default": "spark"}),
-                "accel_mode": (ACCEL_CHOICES, {"default": "none", "tooltip": "Tela 加速方案：tea_cache / ref_cache_auto / tea+ref_cache / taylor / reuse"}),
-                "audio_mode": (AUDIO_CHOICES, {"default": "generate"}),
-                "sigmas": ("SIGMAS",),
-                "runtime_cfg": ("TELA_PRO_RUNTIME_CFG",),
+                "video_shift": ("FLOAT", {"default": 6.0, "min": 1.0, "max": 24.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["video_shift"]}),
+                "audio_shift": ("FLOAT", {"default": 3.0, "min": 0.1, "max": 24.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["audio_shift"]}),
+                "attention": (ATTENTION_CHOICES, {"default": "spark", "tooltip": _COMMON_PARAM_TOOLTIPS["attention"]}),
+                "accel_mode": (ACCEL_CHOICES, {"default": "none", "tooltip": _COMMON_PARAM_TOOLTIPS["accel_mode"]}),
+                "audio_mode": (AUDIO_CHOICES, {"default": "generate", "tooltip": _COMMON_PARAM_TOOLTIPS["audio_mode"]}),
+                "sigmas": ("SIGMAS", {"tooltip": _COMMON_PARAM_TOOLTIPS["sigmas"]}),
+                "runtime_cfg": ("TELA_PRO_RUNTIME_CFG", {"tooltip": _COMMON_PARAM_TOOLTIPS["runtime_cfg"]}),
             },
         }
 
@@ -126,6 +149,7 @@ class TelaProImageToVideo:
     """图生视频 / 首尾帧 (I2V)：支持首帧、尾帧或首尾帧，接入 ComfyUI 官方 MODEL/CLIP/VAE。"""
 
     CATEGORY = "TelaDirectorPro"
+    DESCRIPTION = "单段图生视频 / 首尾帧（I2V / FL2VA）：仅接首帧=图生视频，仅接尾帧=尾帧到达，首尾帧都接=过渡动画。"
     FUNCTION = "run"
     RETURN_TYPES = ("IMAGE", "AUDIO", "LATENT", "FLOAT", "INT", "STRING")
     RETURN_NAMES = ("images", "audio", "latent", "fps", "frame_count", "report")
@@ -134,31 +158,31 @@ class TelaProImageToVideo:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "model": ("MODEL", {"tooltip": "UNETLoader (FL2VA)"}),
-                "clip": ("CLIP", {"tooltip": "CLIPLoader (type=minimax)"}),
-                "video_vae": ("VAE", {"tooltip": "VAELoader (video_vae)"}),
-                "audio_vae": ("VAE", {"tooltip": "VAELoader (audio_vae_fp32)"}),
-                "width": ("INT", {"default": 480, "min": 64, "max": 4096, "step": 32}),
-                "height": ("INT", {"default": 864, "min": 64, "max": 4096, "step": 32}),
-                "seconds": ("FLOAT", {"default": 3.0, "min": 0.2, "max": 600.0, "step": 0.1}),
-                "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5}),
-                "sampler": (SAMPLER_CHOICES, {"default": "euler"}),
-                "scheduler": (SCHEDULER_CHOICES, {"default": "default"}),
-                "steps": ("INT", {"default": 8, "min": 1, "max": 100}),
-                "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1}),
-                "seed": ("INT", {"default": 7, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True}),
-                "prompt": ("STRING", {"default": "", "multiline": True}),
+                "model": ("MODEL", {"tooltip": "UNETLoader（推荐 FL2VA 权重，可串 LoraLoaderModelOnly）。"}),
+                "clip": ("CLIP", {"tooltip": _COMMON_MODEL_TOOLTIPS["clip"]}),
+                "video_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["video_vae"]}),
+                "audio_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["audio_vae"]}),
+                "width": ("INT", {"default": 480, "min": 64, "max": 4096, "step": 32, "tooltip": _COMMON_PARAM_TOOLTIPS["width"]}),
+                "height": ("INT", {"default": 864, "min": 64, "max": 4096, "step": 32, "tooltip": _COMMON_PARAM_TOOLTIPS["height"]}),
+                "seconds": ("FLOAT", {"default": 3.0, "min": 0.2, "max": 600.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["seconds"]}),
+                "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5, "tooltip": _COMMON_PARAM_TOOLTIPS["frame_rate"]}),
+                "sampler": (SAMPLER_CHOICES, {"default": "euler", "tooltip": _COMMON_PARAM_TOOLTIPS["sampler"]}),
+                "scheduler": (SCHEDULER_CHOICES, {"default": "default", "tooltip": _COMMON_PARAM_TOOLTIPS["scheduler"]}),
+                "steps": ("INT", {"default": 8, "min": 1, "max": 100, "tooltip": _COMMON_PARAM_TOOLTIPS["steps"]}),
+                "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["cfg"]}),
+                "seed": ("INT", {"default": 7, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True, "tooltip": _COMMON_PARAM_TOOLTIPS["seed"]}),
+                "prompt": ("STRING", {"default": "", "multiline": True, "tooltip": "描述从首帧到尾帧之间的运动、镜头变化与声音（注意：不要在 I2V 里写 <Picture 1>）。"}),
             },
             "optional": {
-                "first_frame": ("IMAGE",),
-                "last_frame": ("IMAGE",),
-                "video_shift": ("FLOAT", {"default": 6.0, "min": 1.0, "max": 24.0, "step": 0.1}),
-                "audio_shift": ("FLOAT", {"default": 3.0, "min": 0.1, "max": 24.0, "step": 0.1}),
-                "attention": (ATTENTION_CHOICES, {"default": "spark"}),
-                "accel_mode": (ACCEL_CHOICES, {"default": "none", "tooltip": "Tela 加速方案：tea_cache / ref_cache_auto / tea+ref_cache / taylor / reuse"}),
-                "audio_mode": (AUDIO_CHOICES, {"default": "generate"}),
-                "sigmas": ("SIGMAS",),
-                "runtime_cfg": ("TELA_PRO_RUNTIME_CFG",),
+                "first_frame": ("IMAGE", {"tooltip": "可选：第0帧起始画面。"}),
+                "last_frame": ("IMAGE", {"tooltip": "可选：最后一帧结束画面（若与首帧接同一张图则生成无缝循环）。"}),
+                "video_shift": ("FLOAT", {"default": 6.0, "min": 1.0, "max": 24.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["video_shift"]}),
+                "audio_shift": ("FLOAT", {"default": 3.0, "min": 0.1, "max": 24.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["audio_shift"]}),
+                "attention": (ATTENTION_CHOICES, {"default": "spark", "tooltip": _COMMON_PARAM_TOOLTIPS["attention"]}),
+                "accel_mode": (ACCEL_CHOICES, {"default": "none", "tooltip": _COMMON_PARAM_TOOLTIPS["accel_mode"]}),
+                "audio_mode": (AUDIO_CHOICES, {"default": "generate", "tooltip": _COMMON_PARAM_TOOLTIPS["audio_mode"]}),
+                "sigmas": ("SIGMAS", {"tooltip": _COMMON_PARAM_TOOLTIPS["sigmas"]}),
+                "runtime_cfg": ("TELA_PRO_RUNTIME_CFG", {"tooltip": _COMMON_PARAM_TOOLTIPS["runtime_cfg"]}),
             },
         }
 
@@ -202,6 +226,7 @@ class TelaProReferenceToVideo:
     """参考生视频 (Ref2V)：支持图片、视频、音频 + 可选人物替换 Pins 开关。"""
 
     CATEGORY = "TelaDirectorPro"
+    DESCRIPTION = "单段参考生视频（Ref2V）：同时支持参考图片(<Picture 1..3>)、参考视频(<Video 1>)与参考音频(<Audio 1..2>)；可选接 Swap Pins 做人物替换。"
     FUNCTION = "run"
     RETURN_TYPES = ("IMAGE", "AUDIO", "LATENT", "FLOAT", "INT", "STRING")
     RETURN_NAMES = ("images", "audio", "latent", "fps", "frame_count", "report")
@@ -210,36 +235,37 @@ class TelaProReferenceToVideo:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "model": ("MODEL", {"tooltip": "UNETLoader (Ref2VA)"}),
-                "clip": ("CLIP", {"tooltip": "CLIPLoader (type=minimax)"}),
-                "video_vae": ("VAE", {"tooltip": "VAELoader (video_vae)"}),
-                "audio_vae": ("VAE", {"tooltip": "VAELoader (audio_vae_fp32)"}),
-                "width": ("INT", {"default": 480, "min": 64, "max": 4096, "step": 32}),
-                "height": ("INT", {"default": 864, "min": 64, "max": 4096, "step": 32}),
-                "seconds": ("FLOAT", {"default": 3.0, "min": 0.2, "max": 600.0, "step": 0.1}),
-                "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5}),
-                "sampler": (SAMPLER_CHOICES, {"default": "euler"}),
-                "steps": ("INT", {"default": 4, "min": 1, "max": 100}),
-                "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1}),
-                "seed": ("INT", {"default": 7, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True}),
-                "prompt": ("STRING", {"default": "", "multiline": True}),
+                "model": ("MODEL", {"tooltip": "UNETLoader（必须使用 Ref2VA 权重，可串 LoraLoaderModelOnly）。"}),
+                "clip": ("CLIP", {"tooltip": _COMMON_MODEL_TOOLTIPS["clip"]}),
+                "video_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["video_vae"]}),
+                "audio_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["audio_vae"]}),
+                "width": ("INT", {"default": 480, "min": 64, "max": 4096, "step": 32, "tooltip": _COMMON_PARAM_TOOLTIPS["width"]}),
+                "height": ("INT", {"default": 864, "min": 64, "max": 4096, "step": 32, "tooltip": _COMMON_PARAM_TOOLTIPS["height"]}),
+                "seconds": ("FLOAT", {"default": 3.0, "min": 0.2, "max": 600.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["seconds"]}),
+                "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5, "tooltip": _COMMON_PARAM_TOOLTIPS["frame_rate"]}),
+                "sampler": (SAMPLER_CHOICES, {"default": "euler", "tooltip": _COMMON_PARAM_TOOLTIPS["sampler"]}),
+                "scheduler": (SCHEDULER_CHOICES, {"default": "default", "tooltip": _COMMON_PARAM_TOOLTIPS["scheduler"]}),
+                "steps": ("INT", {"default": 4, "min": 1, "max": 100, "tooltip": _COMMON_PARAM_TOOLTIPS["steps"]}),
+                "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["cfg"]}),
+                "seed": ("INT", {"default": 7, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True, "tooltip": _COMMON_PARAM_TOOLTIPS["seed"]}),
+                "prompt": ("STRING", {"default": "", "multiline": True, "tooltip": "用 <Picture 1> / <Video 1> / <Audio 1> 引用左侧接入的素材；当 audio_mode=forced 保原声时不要写 <d> 台词标签。"}),
             },
             "optional": {
-                "picture_1": ("IMAGE",),
-                "picture_2": ("IMAGE",),
-                "picture_3": ("IMAGE",),
-                "video_1": ("VIDEO",),
-                "video_1_frames": ("IMAGE",),
-                "audio_1": ("AUDIO",),
-                "audio_2": ("AUDIO",),
-                "video_shift": ("FLOAT", {"default": 12.0, "min": 1.0, "max": 24.0, "step": 0.1}),
-                "audio_shift": ("FLOAT", {"default": 3.0, "min": 0.1, "max": 24.0, "step": 0.1}),
-                "attention": (ATTENTION_CHOICES, {"default": "spark"}),
-                "accel_mode": (ACCEL_CHOICES, {"default": "ref_cache_auto", "tooltip": "Tela 加速方案：ref_cache_auto / tea_cache / tea+ref_cache / taylor / reuse"}),
-                "audio_mode": (AUDIO_CHOICES, {"default": "generate"}),
-                "pins_cfg": ("TELA_PRO_PINS", {"tooltip": "可选接 Tela Pro Swap Pins 节点（启用/禁用人物替换）"}),
-                "sigmas": ("SIGMAS",),
-                "runtime_cfg": ("TELA_PRO_RUNTIME_CFG",),
+                "picture_1": ("IMAGE", {"tooltip": "第 1 张参考图，在提示词里用 <Picture 1> 引用（通常用于锁人物脸/外貌）。"}),
+                "picture_2": ("IMAGE", {"tooltip": "第 2 张参考图，在提示词里用 <Picture 2> 引用（如服装/道具/第二角色）。"}),
+                "picture_3": ("IMAGE", {"tooltip": "第 3 张参考图，在提示词里用 <Picture 3> 引用（如场景参考）。"}),
+                "video_1": ("VIDEO", {"tooltip": "参考视频（接 LoadVideo），在提示词里用 <Video 1> 引用，用于动作/表情/运镜引导；若含音轨且 audio_mode=forced 会沿用其原声。"}),
+                "video_1_frames": ("IMAGE", {"tooltip": "备用：若用 VHS 等节点输出的是 IMAGE 帧序列，可接这里代替 video_1。"}),
+                "audio_1": ("AUDIO", {"tooltip": "第 1 条参考音频（音色克隆或配音），在提示词里用 <Audio 1> 引用。"}),
+                "audio_2": ("AUDIO", {"tooltip": "第 2 条参考音频（多说话人场景），在提示词里用 <Audio 2> 引用（会强制走 audio_mode=generate）。"}),
+                "video_shift": ("FLOAT", {"default": 12.0, "min": 1.0, "max": 24.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["video_shift"]}),
+                "audio_shift": ("FLOAT", {"default": 3.0, "min": 0.1, "max": 24.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["audio_shift"]}),
+                "attention": (ATTENTION_CHOICES, {"default": "spark", "tooltip": _COMMON_PARAM_TOOLTIPS["attention"]}),
+                "accel_mode": (ACCEL_CHOICES, {"default": "ref_cache_auto", "tooltip": _COMMON_PARAM_TOOLTIPS["accel_mode"]}),
+                "audio_mode": (AUDIO_CHOICES, {"default": "generate", "tooltip": _COMMON_PARAM_TOOLTIPS["audio_mode"]}),
+                "pins_cfg": ("TELA_PRO_PINS", {"tooltip": "可选接 Tela Pro Swap Pins 节点（启用=开启 remake/pins 人物替换；禁用=普通参考生视频）。"}),
+                "sigmas": ("SIGMAS", {"tooltip": _COMMON_PARAM_TOOLTIPS["sigmas"]}),
+                "runtime_cfg": ("TELA_PRO_RUNTIME_CFG", {"tooltip": _COMMON_PARAM_TOOLTIPS["runtime_cfg"]}),
             },
         }
 
@@ -294,6 +320,7 @@ class TelaProShotGroup:
     """多段接线积木：定义单个片段（ref2v / i2v / t2v）并串联进 shot_groups。"""
 
     CATEGORY = "TelaDirectorPro"
+    DESCRIPTION = "纯接线模式的多段积木：每个积木代表一段视频，通过 prev_groups 串成一条链后接进 Tela Pro Director 的 shot_groups。"
     FUNCTION = "pack"
     RETURN_TYPES = ("TELA_PRO_SHOT_GROUP",)
     RETURN_NAMES = ("shot_groups",)
@@ -302,20 +329,20 @@ class TelaProShotGroup:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "seconds": ("FLOAT", {"default": 3.0, "min": 0.2, "max": 600.0, "step": 0.1}),
-                "prompt": ("STRING", {"default": "", "multiline": True}),
+                "seconds": ("FLOAT", {"default": 3.0, "min": 0.2, "max": 600.0, "step": 0.1, "tooltip": "本段时长（秒，支持小数），按导演台的 frame_rate 自动换算成 17k+5 帧数。"}),
+                "prompt": ("STRING", {"default": "", "multiline": True, "tooltip": "本段的分镜提示词（如启用了公共参数会自动拼接公共提示词）。"}),
             },
             "optional": {
-                "prev_groups": ("TELA_PRO_SHOT_GROUP",),
-                "picture_1": ("IMAGE",),
-                "picture_2": ("IMAGE",),
-                "video_1": ("VIDEO",),
-                "audio_1": ("AUDIO",),
-                "first_frame": ("IMAGE",),
-                "last_frame": ("IMAGE",),
-                "audio_mode": (AUDIO_CHOICES, {"default": "generate"}),
-                "pins_cfg": ("TELA_PRO_PINS",),
-                "continuity": ("BOOLEAN", {"default": True}),
+                "prev_groups": ("TELA_PRO_SHOT_GROUP", {"tooltip": "接上一段 Shot Group 的输出，实现多段串联。"}),
+                "picture_1": ("IMAGE", {"tooltip": "本段第 1 张参考图 (<Picture 1>)，Ref2V 模式用。"}),
+                "picture_2": ("IMAGE", {"tooltip": "本段第 2 张参考图 (<Picture 2>)，Ref2V 模式用。"}),
+                "video_1": ("VIDEO", {"tooltip": "本段参考视频 (<Video 1>)，Ref2V 模式用。"}),
+                "audio_1": ("AUDIO", {"tooltip": "本段参考/原声音乐 (<Audio 1>)，Ref2V 模式用。"}),
+                "first_frame": ("IMAGE", {"tooltip": "本段首帧（I2V 模式用）。"}),
+                "last_frame": ("IMAGE", {"tooltip": "本段尾帧（I2V 模式用）。"}),
+                "audio_mode": (AUDIO_CHOICES, {"default": "generate", "tooltip": _COMMON_PARAM_TOOLTIPS["audio_mode"]}),
+                "pins_cfg": ("TELA_PRO_PINS", {"tooltip": "可选：只控制本段的人物替换开关（若导演台也接了 pins_cfg，则导演台统一接管）。"}),
+                "continuity": ("BOOLEAN", {"default": True, "tooltip": "True=允许本段从上一段结尾衔接（需导演台开启 continuity）；False=本段独立生成不衔接上段。"}),
             },
         }
 
@@ -365,6 +392,7 @@ class TelaProDirector:
     """多段长视频导演台（对齐 bank010）：支持 ref2v / i2v / t2v，可选 Pins 人物替换（启用/禁用）及中英文界面切换。"""
 
     CATEGORY = "TelaDirectorPro"
+    DESCRIPTION = "多段长视频导演台：支持 ref2v（参考图/视频/音频）、i2v（首尾帧）、t2v（文生），内置时间轴 UI 与中英文切换，也支持外接 ShotGroup 积木链。"
     FUNCTION = "run"
     RETURN_TYPES = ("IMAGE", "AUDIO", "LATENT", "FLOAT", "INT", "STRING")
     RETURN_NAMES = ("images", "audio", "latent", "fps", "frame_count", "report")
@@ -373,41 +401,55 @@ class TelaProDirector:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "model": ("MODEL", {"tooltip": "UNETLoader（ref2v 用 ref2va，i2v/t2v 用 fl2va）"}),
-                "clip": ("CLIP", {"tooltip": "CLIPLoader（type=minimax）"}),
-                "video_vae": ("VAE", {"tooltip": "VAELoader（video_vae）"}),
-                "audio_vae": ("VAE", {"tooltip": "VAELoader（audio_vae_fp32）"}),
-                "task_type": (DIRECTOR_TASK_CHOICES, {"default": "ref2v — 参考生视频 (Reference to Video)"}),
-                "global_prompt": ("STRING", {"default": "", "multiline": True}),
-                "width": ("INT", {"default": 480, "min": 64, "max": 4096, "step": 32}),
-                "height": ("INT", {"default": 864, "min": 64, "max": 4096, "step": 32}),
-                "sampler": (SAMPLER_CHOICES, {"default": "euler"}),
-                "scheduler": (SCHEDULER_CHOICES, {"default": "default"}),
-                "steps": ("INT", {"default": 8, "min": 1, "max": 100}),
-                "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1}),
-                "seed": ("INT", {"default": 7, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True}),
-                "timeline_data": ("STRING", {"default": "", "multiline": True}),
+                "model": ("MODEL", {"tooltip": _COMMON_MODEL_TOOLTIPS["model"]}),
+                "clip": ("CLIP", {"tooltip": _COMMON_MODEL_TOOLTIPS["clip"]}),
+                "video_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["video_vae"]}),
+                "audio_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["audio_vae"]}),
+                "task_type": (DIRECTOR_TASK_CHOICES, {
+                    "default": "ref2v — 参考生视频 (Reference to Video)",
+                    "tooltip": "选择整条时间轴的任务模式：ref2v（参考图/视频/音频生成）、i2v（首尾帧过渡）、t2v（纯文生视频）。",
+                }),
+                "width": ("INT", {"default": 480, "min": 64, "max": 4096, "step": 32, "tooltip": _COMMON_PARAM_TOOLTIPS["width"]}),
+                "height": ("INT", {"default": 864, "min": 64, "max": 4096, "step": 32, "tooltip": _COMMON_PARAM_TOOLTIPS["height"]}),
+                "sampler": (SAMPLER_CHOICES, {"default": "euler", "tooltip": _COMMON_PARAM_TOOLTIPS["sampler"]}),
+                "scheduler": (SCHEDULER_CHOICES, {"default": "default", "tooltip": _COMMON_PARAM_TOOLTIPS["scheduler"]}),
+                "steps": ("INT", {"default": 8, "min": 1, "max": 100, "tooltip": _COMMON_PARAM_TOOLTIPS["steps"]}),
+                "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["cfg"]}),
+                "seed": ("INT", {"default": 7, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True, "tooltip": _COMMON_PARAM_TOOLTIPS["seed"]}),
+                "timeline_data": ("STRING", {"default": "", "multiline": True, "tooltip": "内部字段：由下方导演台面板自动序列化保存（不要手动修改）。"}),
             },
             "optional": {
-                "shot_groups": ("TELA_PRO_SHOT_GROUP",),
-                "pins_cfg": ("TELA_PRO_PINS", {"tooltip": "可选接 Tela Pro Swap Pins（人物替换启用/禁用）"}),
-                "video_shift": ("FLOAT", {"default": 12.0, "min": 1.0, "max": 24.0, "step": 0.1}),
-                "audio_shift": ("FLOAT", {"default": 3.0, "min": 0.1, "max": 24.0, "step": 0.1}),
-                "attention": (ATTENTION_CHOICES, {"default": "spark"}),
-                "accel_mode": (ACCEL_CHOICES, {"default": "ref_cache_auto", "tooltip": "Tela 加速方案：ref_cache_auto(DnA) / tea_cache / tea+ref_cache / taylor / reuse"}),
-                "continuity": (CONTINUITY_CHOICES, {"default": "上一段尾部引导"}),
-                "continuity_frames": ("INT", {"default": 22, "min": 22, "max": 362, "step": 17}),
-                "clear_vram_between_segments": ("BOOLEAN", {"default": True}),
-                "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5}),
-                "sigmas": ("SIGMAS",),
-                "runtime_cfg": ("TELA_PRO_RUNTIME_CFG",),
+                "shot_groups": ("TELA_PRO_SHOT_GROUP", {"tooltip": "可选：接入外接 ShotGroup 积木链；接入后将优先使用积木内容，忽略下方面板列表。"}),
+                "pins_cfg": ("TELA_PRO_PINS", {"tooltip": "可选：接入 Tela Pro Swap Pins 统一开关全片人物替换（接入后将接管各段内部开关）。"}),
+                "video_shift": ("FLOAT", {"default": 12.0, "min": 1.0, "max": 24.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["video_shift"]}),
+                "audio_shift": ("FLOAT", {"default": 3.0, "min": 0.1, "max": 24.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["audio_shift"]}),
+                "attention": (ATTENTION_CHOICES, {"default": "spark", "tooltip": _COMMON_PARAM_TOOLTIPS["attention"]}),
+                "accel_mode": (ACCEL_CHOICES, {"default": "ref_cache_auto", "tooltip": _COMMON_PARAM_TOOLTIPS["accel_mode"]}),
+                "continuity": (CONTINUITY_CHOICES, {
+                    "default": "上一段尾部引导",
+                    "tooltip": "多段衔接方式：关闭=各段独立；上一段末帧=把上段最后一帧传给下段；上一段尾部引导=把上段结尾画面连续引导给下段（长视频最顺滑）。",
+                }),
+                "continuity_frames": ("INT", {
+                    "default": 22,
+                    "min": 22,
+                    "max": 362,
+                    "step": 17,
+                    "tooltip": "仅当 continuity=上一段尾部引导 时生效：截取上段末尾多少帧作为下段运动引导（默认 22 帧 ≈ 0.9秒）。",
+                }),
+                "clear_vram_between_segments": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "每跑完一段调用 h3_free_vram 释放临时显存缓存，防止多段长视频爆显存（推荐保持开启）。",
+                }),
+                "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5, "tooltip": _COMMON_PARAM_TOOLTIPS["frame_rate"]}),
+                "sigmas": ("SIGMAS", {"tooltip": _COMMON_PARAM_TOOLTIPS["sigmas"]}),
+                "runtime_cfg": ("TELA_PRO_RUNTIME_CFG", {"tooltip": _COMMON_PARAM_TOOLTIPS["runtime_cfg"]}),
             },
         }
 
     def run(
         self,
         model, clip, video_vae, audio_vae,
-        task_type, global_prompt, width, height, sampler, scheduler, steps, cfg, seed,
+        task_type, width, height, sampler, scheduler, steps, cfg, seed,
         timeline_data,
         shot_groups=None, pins_cfg=None,
         video_shift=12.0, audio_shift=3.0, attention="spark", accel_mode="ref_cache_auto",
@@ -431,7 +473,6 @@ class TelaProDirector:
             fps = max(1.0, float(frame_rate or 24.0))
             shots: list[ShotSpec] = []
             for idx, g in enumerate(shot_groups, start=1):
-                merged_prompt = "\n\n".join(p.strip() for p in (global_prompt, g.prompt) if p and p.strip())
                 eff_frames = frames_for_seconds(g.duration_sec, fps) if g.duration_sec is not None else g.frames
                 if has_external_pins:
                     s_en, s_pins, s_ku = swap_en, pins_val, ku_val
@@ -440,7 +481,6 @@ class TelaProDirector:
                 shots.append(replace(
                     g,
                     index=idx,
-                    prompt=merged_prompt,
                     frames=eff_frames,
                     task_type=eff_task,
                     swap_enabled=s_en,
@@ -457,7 +497,7 @@ class TelaProDirector:
             shots, layout = parse_timeline_data(
                 timeline_data,
                 task_type=eff_task,
-                global_prompt=global_prompt,
+                global_prompt="",
                 width=w, height=h, ref_max_size=max(w, h), frame_rate=float(frame_rate or 24.0),
                 default_swap_enabled=swap_en,
                 default_pins=pins_val,

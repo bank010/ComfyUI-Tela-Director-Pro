@@ -555,6 +555,9 @@ app.registerExtension({
                 const fpsLbl = document.createElement("label");
                 fpsLbl.style.cssText = "display:flex;align-items:center;gap:4px;font-size:11px;color:#b7c0d0;";
                 fpsLbl.textContent = t.fpsLbl + ":";
+                fpsLbl.title = state.lang === "en"
+                    ? "Output frame rate (FPS). Controls segment seconds-to-frames math and SaveVideo fps."
+                    : "输出帧率 (FPS)：决定下方每段秒数换算帧数以及导出视频帧率（默认 24）。";
                 const fpsInp = document.createElement("input");
                 fpsInp.type = "number";
                 fpsInp.step = "0.5";
@@ -691,6 +694,9 @@ app.registerExtension({
 
                 const secLbl = document.createElement("label");
                 secLbl.textContent = t.durLbl + ":";
+                secLbl.title = state.lang === "en"
+                    ? "Segment duration in seconds (supports decimals). Snapped to nearest 17n+5 frames."
+                    : "本段时长（秒，支持小数如 1.5）；右侧灰字显示自动对齐到 17n+5 网格后的实际帧数。";
                 const secInp = document.createElement("input");
                 secInp.type = "number";
                 secInp.step = "0.1";
@@ -713,6 +719,9 @@ app.registerExtension({
 
                 const audLbl = document.createElement("label");
                 audLbl.textContent = t.audioLbl + ":";
+                audLbl.title = state.lang === "en"
+                    ? "generate: synthesize audio; forced: keep reference video/audio soundtrack verbatim; none: mute."
+                    : "声音模式：生成=AI生成配音/音效；原声=保留参考视频或单条音频的原声；静音=不出声音。";
                 const audSel = document.createElement("select");
                 audSel.className = "tp-select";
                 for (const [val, txt] of [["generate", t.audioGen], ["forced", t.audioForced], ["none", t.audioNone]]) {
@@ -741,6 +750,9 @@ app.registerExtension({
                     } else {
                         const swapLbl = document.createElement("label");
                         swapLbl.textContent = t.swapPinsLbl + ":";
+                        swapLbl.title = state.lang === "en"
+                            ? "Enable character swap (remake=on + optional pins frame index like '0' or 'none,0')."
+                            : "启用=开启人物替换模式(remake/pins)；禁用=普通参考生视频。右边输入框填锁帧索引（如 0 或 none,0，留空亦可）。";
                         const swapSel = document.createElement("select");
                         swapSel.className = "tp-select";
                         for (const [val, txt] of [["off", t.swapOff], ["on", t.swapOn]]) {
