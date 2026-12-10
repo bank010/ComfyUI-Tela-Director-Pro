@@ -65,7 +65,7 @@
    "widgets_values": [
     "ref2v — 参考生视频 (Reference to Video)",
     "",
-    480, 864, "euler", 4, 1.0, 42, "randomize",
+    480, 864, "euler", "default", 4, 1.0, 42, "randomize",
     "",
     12.0, 3.0, "spark", "ref_cache_auto", "上一段尾部引导", 22, true, 24.0
    ]

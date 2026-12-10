@@ -81,7 +81,7 @@
     {"name": "report", "type": "STRING", "links": []}
    ],
    "widgets_values": [
-    480, 864, 3.0, 24.0, "euler", 4, 1.0, 42, "randomize",
+    480, 864, 3.0, 24.0, "euler", "default", 4, 1.0, 42, "randomize",
     "The woman from <Picture 1> in natural daylight, following the motion of <Video 1>.",
     12.0, 3.0, "spark", "ref_cache_auto", "generate"
    ]

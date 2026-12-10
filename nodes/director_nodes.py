@@ -18,6 +18,7 @@ from ..core.plan import (
 from ..core.runner import execute_shots
 
 SAMPLER_CHOICES = ["euler", "lcm", "pika_6", "lightx2v_8", "res_multistep", "piflow"]
+SCHEDULER_CHOICES = ["default", "simple", "normal", "karras", "exponential", "sgm_uniform", "beta", "linear_quadratic", "kl_optimal"]
 AUDIO_CHOICES = ["generate", "forced", "none"]
 ATTENTION_CHOICES = ["spark", "default", "dense"]
 ACCEL_CHOICES = ["none", "tea_cache", "ref_cache_auto", "tea+ref_cache", "taylor", "reuse"]
@@ -70,6 +71,7 @@ class TelaProTextToVideo:
                 "seconds": ("FLOAT", {"default": 3.0, "min": 0.2, "max": 600.0, "step": 0.1}),
                 "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5}),
                 "sampler": (SAMPLER_CHOICES, {"default": "euler"}),
+                "scheduler": (SCHEDULER_CHOICES, {"default": "default"}),
                 "steps": ("INT", {"default": 8, "min": 1, "max": 100}),
                 "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1}),
                 "seed": ("INT", {"default": 7, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True}),
@@ -81,6 +83,7 @@ class TelaProTextToVideo:
                 "attention": (ATTENTION_CHOICES, {"default": "spark"}),
                 "accel_mode": (ACCEL_CHOICES, {"default": "none", "tooltip": "Tela 加速方案：tea_cache / ref_cache_auto / tea+ref_cache / taylor / reuse"}),
                 "audio_mode": (AUDIO_CHOICES, {"default": "generate"}),
+                "sigmas": ("SIGMAS",),
                 "runtime_cfg": ("TELA_PRO_RUNTIME_CFG",),
             },
         }
@@ -88,9 +91,9 @@ class TelaProTextToVideo:
     def run(
         self,
         model, clip, video_vae, audio_vae,
-        width, height, seconds, frame_rate, sampler, steps, cfg, seed, prompt,
+        width, height, seconds, frame_rate, sampler, scheduler, steps, cfg, seed, prompt,
         video_shift=6.0, audio_shift=3.0, attention="spark", accel_mode="none",
-        audio_mode="generate", runtime_cfg=None,
+        audio_mode="generate", sigmas=None, runtime_cfg=None,
     ):
         rt = runtime_cfg or {}
         spark_val, step_cache, thresh, ref_cache = _resolve_accel(attention, accel_mode, rt)
@@ -107,7 +110,7 @@ class TelaProTextToVideo:
         return execute_shots(
             [shot], layout,
             model=model, clip=clip, video_vae_obj=video_vae, audio_vae_obj=audio_vae,
-            sampler=sampler, steps=int(steps), cfg_scale=float(cfg),
+            sampler=sampler, scheduler=scheduler, custom_sigmas=sigmas, steps=int(steps), cfg_scale=float(cfg),
             video_shift=float(video_shift),
             audio_shift=float(audio_shift),
             spark=spark_val,
@@ -140,6 +143,7 @@ class TelaProImageToVideo:
                 "seconds": ("FLOAT", {"default": 3.0, "min": 0.2, "max": 600.0, "step": 0.1}),
                 "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5}),
                 "sampler": (SAMPLER_CHOICES, {"default": "euler"}),
+                "scheduler": (SCHEDULER_CHOICES, {"default": "default"}),
                 "steps": ("INT", {"default": 8, "min": 1, "max": 100}),
                 "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1}),
                 "seed": ("INT", {"default": 7, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True}),
@@ -153,6 +157,7 @@ class TelaProImageToVideo:
                 "attention": (ATTENTION_CHOICES, {"default": "spark"}),
                 "accel_mode": (ACCEL_CHOICES, {"default": "none", "tooltip": "Tela 加速方案：tea_cache / ref_cache_auto / tea+ref_cache / taylor / reuse"}),
                 "audio_mode": (AUDIO_CHOICES, {"default": "generate"}),
+                "sigmas": ("SIGMAS",),
                 "runtime_cfg": ("TELA_PRO_RUNTIME_CFG",),
             },
         }
@@ -160,10 +165,10 @@ class TelaProImageToVideo:
     def run(
         self,
         model, clip, video_vae, audio_vae,
-        width, height, seconds, frame_rate, sampler, steps, cfg, seed, prompt,
+        width, height, seconds, frame_rate, sampler, scheduler, steps, cfg, seed, prompt,
         first_frame=None, last_frame=None,
         video_shift=6.0, audio_shift=3.0, attention="spark", accel_mode="none",
-        audio_mode="generate", runtime_cfg=None,
+        audio_mode="generate", sigmas=None, runtime_cfg=None,
     ):
         rt = runtime_cfg or {}
         spark_val, step_cache, thresh, ref_cache = _resolve_accel(attention, accel_mode, rt)
@@ -181,7 +186,7 @@ class TelaProImageToVideo:
         return execute_shots(
             [shot], layout,
             model=model, clip=clip, video_vae_obj=video_vae, audio_vae_obj=audio_vae,
-            sampler=sampler, steps=int(steps), cfg_scale=float(cfg),
+            sampler=sampler, scheduler=scheduler, custom_sigmas=sigmas, steps=int(steps), cfg_scale=float(cfg),
             video_shift=float(video_shift),
             audio_shift=float(audio_shift),
             spark=spark_val,
@@ -233,6 +238,7 @@ class TelaProReferenceToVideo:
                 "accel_mode": (ACCEL_CHOICES, {"default": "ref_cache_auto", "tooltip": "Tela 加速方案：ref_cache_auto / tea_cache / tea+ref_cache / taylor / reuse"}),
                 "audio_mode": (AUDIO_CHOICES, {"default": "generate"}),
                 "pins_cfg": ("TELA_PRO_PINS", {"tooltip": "可选接 Tela Pro Swap Pins 节点（启用/禁用人物替换）"}),
+                "sigmas": ("SIGMAS",),
                 "runtime_cfg": ("TELA_PRO_RUNTIME_CFG",),
             },
         }
@@ -240,12 +246,12 @@ class TelaProReferenceToVideo:
     def run(
         self,
         model, clip, video_vae, audio_vae,
-        width, height, seconds, frame_rate, sampler, steps, cfg, seed, prompt,
+        width, height, seconds, frame_rate, sampler, scheduler, steps, cfg, seed, prompt,
         picture_1=None, picture_2=None, picture_3=None,
         video_1=None, video_1_frames=None,
         audio_1=None, audio_2=None,
         video_shift=12.0, audio_shift=3.0, attention="spark", accel_mode="ref_cache_auto",
-        audio_mode="generate", pins_cfg=None, runtime_cfg=None,
+        audio_mode="generate", pins_cfg=None, sigmas=None, runtime_cfg=None,
     ):
         rt = runtime_cfg or {}
         pc = pins_cfg or {}
@@ -272,7 +278,7 @@ class TelaProReferenceToVideo:
         return execute_shots(
             [shot], layout,
             model=model, clip=clip, video_vae_obj=video_vae, audio_vae_obj=audio_vae,
-            sampler=sampler, steps=int(steps), cfg_scale=float(cfg),
+            sampler=sampler, scheduler=scheduler, custom_sigmas=sigmas, steps=int(steps), cfg_scale=float(cfg),
             video_shift=float(video_shift),
             audio_shift=float(audio_shift),
             spark=spark_val,
@@ -376,6 +382,7 @@ class TelaProDirector:
                 "width": ("INT", {"default": 480, "min": 64, "max": 4096, "step": 32}),
                 "height": ("INT", {"default": 864, "min": 64, "max": 4096, "step": 32}),
                 "sampler": (SAMPLER_CHOICES, {"default": "euler"}),
+                "scheduler": (SCHEDULER_CHOICES, {"default": "default"}),
                 "steps": ("INT", {"default": 8, "min": 1, "max": 100}),
                 "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1}),
                 "seed": ("INT", {"default": 7, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True}),
@@ -392,6 +399,7 @@ class TelaProDirector:
                 "continuity_frames": ("INT", {"default": 22, "min": 22, "max": 362, "step": 17}),
                 "clear_vram_between_segments": ("BOOLEAN", {"default": True}),
                 "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5}),
+                "sigmas": ("SIGMAS",),
                 "runtime_cfg": ("TELA_PRO_RUNTIME_CFG",),
             },
         }
@@ -399,12 +407,12 @@ class TelaProDirector:
     def run(
         self,
         model, clip, video_vae, audio_vae,
-        task_type, global_prompt, width, height, sampler, steps, cfg, seed,
+        task_type, global_prompt, width, height, sampler, scheduler, steps, cfg, seed,
         timeline_data,
         shot_groups=None, pins_cfg=None,
         video_shift=12.0, audio_shift=3.0, attention="spark", accel_mode="ref_cache_auto",
         continuity="上一段尾部引导", continuity_frames=22, clear_vram_between_segments=True,
-        frame_rate=24.0, runtime_cfg=None,
+        frame_rate=24.0, sigmas=None, runtime_cfg=None,
     ):
         rt = runtime_cfg or {}
         pc = pins_cfg or {}
@@ -461,7 +469,7 @@ class TelaProDirector:
         return execute_shots(
             shots, layout,
             model=model, clip=clip, video_vae_obj=video_vae, audio_vae_obj=audio_vae,
-            sampler=sampler, steps=int(steps), cfg_scale=float(cfg),
+            sampler=sampler, scheduler=scheduler, custom_sigmas=sigmas, steps=int(steps), cfg_scale=float(cfg),
             video_shift=float(video_shift),
             audio_shift=float(audio_shift),
             spark=spark_val,

@@ -87,6 +87,30 @@ def _save_image_tensor_to_png(tensor: torch.Tensor, dst: Path) -> str:
     return str(dst)
 
 
+def _compute_scheduler_knots(scheduler: str, sampler: str, steps: int, video_shift: float, custom_sigmas=None) -> str | None:
+    """Compute Tela `--knots` CSV from ComfyUI `SIGMAS` or `comfy.samplers` scheduler (aligned with Mie-Tela)."""
+    if custom_sigmas is not None:
+        s = custom_sigmas.detach().to(device="cpu", dtype=torch.float32).contiguous()
+        if s.ndim != 1 or s.numel() < 2 or not s.isfinite().all() or float(s[0]) > 1.0 or float(s[-1]) != 0.0 or not (s[:-1] > s[1:]).all():
+            raise ValueError("SIGMAS 必须是 [0, 1] 内严格递减且以 0 结尾的一维张量")
+        return ",".join(format(float(v), ".9g") for v in s.tolist())
+
+    if not scheduler or scheduler == "default":
+        return None
+    if sampler == "pika_6":
+        raise ValueError("pika_6 预设固定 6 步日程；如需自定义 scheduler 请把 sampler 改为 euler 或 lcm")
+    if sampler == "lightx2v_8":
+        raise ValueError("lightx2v_8 预设固定 8 步日程；如需自定义 scheduler 请把 sampler 改为 euler")
+
+    from comfy import model_sampling, samplers
+
+    flow = model_sampling.ModelSamplingDiscreteFlow()
+    flow.set_parameters(shift=float(video_shift))
+    sigmas = samplers.calculate_sigmas(flow, scheduler, int(steps))
+    s = sigmas.detach().to(device="cpu", dtype=torch.float32).contiguous()
+    return ",".join(format(float(v), ".8g") for v in s.tolist())
+
+
 def _materialize_shot_media(
     shot: ShotSpec,
     layout: TimelineLayout,
@@ -103,6 +127,7 @@ def _materialize_shot_media(
     steps: int = 8,
     cfg_scale: float = 1.0,
     ref_cache: str = "off",
+    knots: str | None = None,
 ) -> dict:
     seg_dir = work_dir / f"seg_{shot.index:03d}"
     seg_dir.mkdir(parents=True, exist_ok=True)
@@ -249,6 +274,7 @@ def _materialize_shot_media(
         "seed": int(seed),
         "sampler": sampler,
         "steps": int(steps),
+        "knots": knots or "",
         "first_frame": first_frame_path,
         "last_frame": last_frame_path,
         "sheet_paths": sheet_paths,
@@ -277,6 +303,8 @@ def execute_shots(
     audio_vae: str = "",
     loras: list[str] = (),
     sampler: str = "euler",
+    scheduler: str = "default",
+    custom_sigmas=None,
     steps: int = 8,
     cfg_scale: float = 1.0,
     video_shift: float = 12.0,
@@ -334,6 +362,7 @@ def execute_shots(
     env = subprocess_env(exe, extra_bin_dirs=(shim_dir,) if shim_dir else ())
 
     try:
+        knots_csv = _compute_scheduler_knots(scheduler, sampler, int(steps), float(video_shift), custom_sigmas=custom_sigmas)
         sequential_continuity = continuity in ("last_frame", "tail_guide") and len(shots) > 1
         images_out: list[torch.Tensor] = []
         audios_out: list[dict | None] = []
@@ -433,7 +462,7 @@ def execute_shots(
                     extra_ref_videos=shared_videos,
                     extra_ref_audios=shared_audios,
                     audio_mode=audio_mode,
-                    seed=seed, sampler=sampler, steps=steps, cfg_scale=cfg_scale, ref_cache=ref_cache,
+                    seed=seed, sampler=sampler, steps=steps, cfg_scale=cfg_scale, ref_cache=ref_cache, knots=knots_csv,
                 )
                 for s in shots
             ]
@@ -479,7 +508,7 @@ def execute_shots(
                     extra_ref_videos=ext_vids,
                     extra_ref_audios=shared_audios,
                     audio_mode=audio_mode,
-                    seed=seed, sampler=sampler, steps=steps, cfg_scale=cfg_scale, ref_cache=ref_cache,
+                    seed=seed, sampler=sampler, steps=steps, cfg_scale=cfg_scale, ref_cache=ref_cache, knots=knots_csv,
                 )
                 res = run_worker_batch([payload], f"seg_{shot.index:03d}")[0]
                 previous_frames = res["frames"]

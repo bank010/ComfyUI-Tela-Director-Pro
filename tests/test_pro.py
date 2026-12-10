@@ -107,6 +107,10 @@ class TestWorkerOptions(unittest.TestCase):
         self.assertIn("pins=none,0", opts_swap)
         self.assertIn("keyframe-until=0.9", opts_swap)
 
+        opts_sched = _build_options(cfg, {"knots": "1.0,0.85,0.5,0.0", "audio_mode": "generate"})
+        self.assertIn("knots=1.0,0.85,0.5,0.0", opts_sched)
+        self.assertFalse(any(o.startswith("steps=") for o in opts_sched))
+
     def test_abi_structs(self):
         import ctypes
         self.assertGreater(ctypes.sizeof(InputsV5), ctypes.sizeof(InputsV4))
