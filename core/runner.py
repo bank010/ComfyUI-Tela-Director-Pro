@@ -173,6 +173,12 @@ def _materialize_shot_media(
             if v_obj is None or len(guides_payload) >= 3:
                 continue
             vt, va = extract_video_components(v_obj, target_fps=24.0, max_frames=shot.frames)
+            if shot.swap_enabled and vt.shape[0] < shot.frames:
+                raise ValueError(
+                    f"人物替换 (Viggle Remake) 要求参考视频至少有 {shot.frames} 帧（按 24fps 约 {shot.frames / 24.0:.2f} 秒），"
+                    f"但当前视频只有 {vt.shape[0]} 帧（约 {vt.shape[0] / 24.0:.2f} 秒）。"
+                    f"请把本段「时长(秒)」调到 ≤ {vt.shape[0] / 24.0:.1f}s，或改用更长的参考视频（也可以关闭人物替换改用普通 Ref2V）。"
+                )
             idx = len(guides_payload) + 1
             gp = seg_dir / f"video_{idx}.npy"
             np.save(gp, tensor_to_uint8_rgb(vt), allow_pickle=False)
@@ -190,6 +196,12 @@ def _materialize_shot_media(
                 break
             vpath = resolve_input_media(vfn)
             vt, va = extract_video_components(vpath, target_fps=24.0, max_frames=shot.frames)
+            if shot.swap_enabled and vt.shape[0] < shot.frames:
+                raise ValueError(
+                    f"人物替换 (Viggle Remake) 要求参考视频「{vfn}」至少有 {shot.frames} 帧（按 24fps 约 {shot.frames / 24.0:.2f} 秒），"
+                    f"但该视频只有 {vt.shape[0]} 帧（约 {vt.shape[0] / 24.0:.2f} 秒）。"
+                    f"请把本段「时长(秒)」调到 ≤ {vt.shape[0] / 24.0:.1f}s，或改用更长的参考视频。"
+                )
             idx = len(guides_payload) + 1
             gp = seg_dir / f"video_{idx}.npy"
             np.save(gp, tensor_to_uint8_rgb(vt), allow_pickle=False)
