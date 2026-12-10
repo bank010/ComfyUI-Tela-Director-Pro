@@ -122,6 +122,7 @@ pip install -r ComfyUI-Tela-Director-Pro/requirements.txt
 1. 拖出 `Tela Pro Check Runtime (运行时检查)` 运行一次（或直接运行任意生成节点，插件会在联网环境下自动将官方 `sfumato-ai/tela` 对应 CUDA 版本下载到 `.runtime/` 目录）。
 2. 加载目录 [example_workflows/](example_workflows/) 内的工作流模板即可开始测试：
    - [tela_pro_r2v.json](example_workflows/tela_pro_r2v.json)：单段参考生视频工作流
+   - [tela_pro_viggle_remake_swap.json](example_workflows/tela_pro_viggle_remake_swap.json)：Viggle Remake + Swap Pins 官方人物替换工作流
    - [tela_pro_director.json](example_workflows/tela_pro_director.json)：多段长视频导演台工作流
 
 ---

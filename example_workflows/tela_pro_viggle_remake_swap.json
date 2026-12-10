@@ -1,0 +1,125 @@
+{
+ "last_node_id": 12,
+ "last_link_id": 13,
+ "nodes": [
+  {
+   "id": 1,
+   "type": "UNETLoader",
+   "pos": [40, 80],
+   "size": [320, 82],
+   "outputs": [{"name": "MODEL", "type": "MODEL", "links": [1]}],
+   "widgets_values": ["viggle-remake-swap-nvfp4.safetensors", "default"]
+  },
+  {
+   "id": 2,
+   "type": "CLIPLoader",
+   "pos": [40, 200],
+   "size": [320, 106],
+   "outputs": [{"name": "CLIP", "type": "CLIP", "links": [2]}],
+   "widgets_values": ["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "minimax", "default"]
+  },
+  {
+   "id": 3,
+   "type": "VAELoader",
+   "pos": [40, 340],
+   "size": [320, 60],
+   "outputs": [{"name": "VAE", "type": "VAE", "links": [3]}],
+   "widgets_values": ["minimax_h3_video_vae_int8_convrot.safetensors"]
+  },
+  {
+   "id": 4,
+   "type": "VAELoader",
+   "pos": [40, 440],
+   "size": [320, 60],
+   "outputs": [{"name": "VAE", "type": "VAE", "links": [4]}],
+   "widgets_values": ["minimax_h3_audio_vae_fp32.safetensors"]
+  },
+  {
+   "id": 5,
+   "type": "LoadImage",
+   "pos": [40, 540],
+   "size": [260, 280],
+   "outputs": [{"name": "IMAGE", "type": "IMAGE", "links": [5]}],
+   "widgets_values": ["001.jpg", "image"]
+  },
+  {
+   "id": 6,
+   "type": "LoadVideo",
+   "pos": [340, 540],
+   "size": [260, 240],
+   "outputs": [{"name": "VIDEO", "type": "VIDEO", "links": [6]}],
+   "widgets_values": ["10月8日(2).mp4", "image"]
+  },
+  {
+   "id": 7,
+   "type": "TelaProSwapPins",
+   "pos": [340, 340],
+   "size": [280, 110],
+   "outputs": [{"name": "pins_cfg", "type": "TELA_PRO_PINS", "links": [7]}],
+   "widgets_values": [true, "0", 0.9]
+  },
+  {
+   "id": 8,
+   "type": "TelaProReferenceToVideo",
+   "pos": [660, 80],
+   "size": [400, 520],
+   "inputs": [
+    {"name": "model", "type": "MODEL", "link": 1},
+    {"name": "clip", "type": "CLIP", "link": 2},
+    {"name": "video_vae", "type": "VAE", "link": 3},
+    {"name": "audio_vae", "type": "VAE", "link": 4},
+    {"name": "picture_1", "type": "IMAGE", "link": 5},
+    {"name": "video_1", "type": "VIDEO", "link": 6},
+    {"name": "pins_cfg", "type": "TELA_PRO_PINS", "link": 7}
+   ],
+   "outputs": [
+    {"name": "images", "type": "IMAGE", "links": [8]},
+    {"name": "audio", "type": "AUDIO", "links": [9]},
+    {"name": "latent", "type": "LATENT", "links": []},
+    {"name": "fps", "type": "FLOAT", "links": [10]},
+    {"name": "frame_count", "type": "INT", "links": []},
+    {"name": "report", "type": "STRING", "links": []}
+   ],
+   "widgets_values": [
+    480, 864, 3.0, 24.0, "euler", "default", 6, 1.0, 104, "randomize",
+    "The woman from <Picture 1> performs the exact body movement, facial expressions, and framing in natural daylight.",
+    12.0, 3.0, "spark", "none", "forced"
+   ]
+  },
+  {
+   "id": 9,
+   "type": "CreateVideo",
+   "pos": [1120, 80],
+   "size": [220, 120],
+   "inputs": [
+    {"name": "images", "type": "IMAGE", "link": 8},
+    {"name": "fps", "type": "FLOAT", "link": 10},
+    {"name": "audio", "type": "AUDIO", "link": 9}
+   ],
+   "outputs": [{"name": "VIDEO", "type": "VIDEO", "links": [11]}],
+   "widgets_values": [24, "auto", "sRGB", "auto", "none"]
+  },
+  {
+   "id": 10,
+   "type": "SaveVideo",
+   "pos": [1380, 80],
+   "size": [260, 140],
+   "inputs": [{"name": "video", "type": "VIDEO", "link": 11}],
+   "widgets_values": ["tela_pro/viggle_remake_swap", "auto", "auto"]
+  }
+ ],
+ "links": [
+  [1, 1, 0, 8, 0, "MODEL"],
+  [2, 2, 0, 8, 1, "CLIP"],
+  [3, 3, 0, 8, 2, "VAE"],
+  [4, 4, 0, 8, 3, "VAE"],
+  [5, 5, 0, 8, 4, "IMAGE"],
+  [6, 6, 0, 8, 7, "VIDEO"],
+  [7, 7, 0, 8, 11, "TELA_PRO_PINS"],
+  [8, 8, 0, 9, 0, "IMAGE"],
+  [9, 8, 1, 9, 2, "AUDIO"],
+  [10, 8, 3, 9, 1, "FLOAT"],
+  [11, 9, 0, 10, 0, "VIDEO"]
+ ],
+ "version": 0.4
+}
