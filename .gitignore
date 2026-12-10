@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.runtime/
+tela-linux-x86_64*.tar.gz
+tela-windows-x86_64*.zip
+.DS_Store
+._.DS_Store
+._*
+*.tmp
+.pytest_cache/

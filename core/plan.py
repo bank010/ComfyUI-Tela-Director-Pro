@@ -1,0 +1,243 @@
+"""Timeline planning & validation for ComfyUI-Tela-Director-Pro (t2v / i2v / ref2v + optional pins character swap)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import math
+
+FPS = 24
+MIN_FRAMES = 5
+DEFAULT_FRAMES = 73
+MAX_FRAMES = 17 * ((14400 - 5) // 17) + 5
+MAX_SEGMENTS = 32
+MAX_REF_IMAGES = 9
+MAX_REF_VIDEOS = 3
+MAX_REF_AUDIOS = 3
+
+
+@dataclass(frozen=True)
+class TimelineLayout:
+    width: int
+    height: int
+    ref_max_size: int
+    frame_rate: float
+    continuity_enabled: bool
+    continuity_overlap: int
+    continuity_mode: str  # tail_guide | last_frame
+
+
+@dataclass(frozen=True)
+class ShotSpec:
+    index: int
+    prompt: str
+    negative_prompt: str
+    frames: int
+    continuity: bool
+    task_type: str  # ref2v | i2v | t2v
+    swap_enabled: bool = False  # 人物替换开关（启用时走 remake / pins 锁定逻辑）
+    pins: str = ""              # 例如 "0" 或 "none,0"
+    keyframe_until: float = 0.9
+    audio_mode: str = "generate"  # generate | forced | none
+    image_files: tuple[str, ...] = ()
+    video_files: tuple[str, ...] = ()
+    audio_files: tuple[str, ...] = ()
+    first_frame_file: str = ""
+    last_frame_file: str = ""
+    # Optional in-memory tensors supplied by ShotGroup wiring
+    image_tensors: tuple = ()
+    video_inputs: tuple = ()
+    audio_inputs: tuple = ()
+    first_frame_tensor: object = None
+    last_frame_tensor: object = None
+    source_offset: int = 0
+    duration_sec: float | None = None
+
+    @property
+    def seconds(self) -> float:
+        return self.duration_sec if self.duration_sec is not None else (self.frames / FPS)
+
+
+def snap_canvas(value: int, multiple: int = 32) -> int:
+    return max(multiple, int(round(int(value) / multiple)) * multiple)
+
+
+def frames_for_seconds(seconds: float, fps: float = FPS, *, min_frames: int = MIN_FRAMES) -> int:
+    s = float(seconds)
+    if not math.isfinite(s) or s <= 0:
+        raise ValueError("片段时长必须是正数 / Duration must be positive.")
+    req = int(round(s * fps))
+    n = max(0, int(round((req - 5) / 17)))
+    f = 17 * n + 5
+    return max(min_frames, min(MAX_FRAMES, f))
+
+
+def validate_frames(frames: int, *, min_frames: int = MIN_FRAMES) -> int:
+    f = int(frames)
+    if f < min_frames or f > MAX_FRAMES or (f - 5) % 17 != 0:
+        raise ValueError(f"帧数必须是 17×n+5（{min_frames}..{MAX_FRAMES}），例如 22, 39, 73, 124, 243。")
+    return f
+
+
+def _media_name(ref) -> str:
+    if isinstance(ref, str):
+        return ref.strip()
+    if isinstance(ref, dict):
+        for k in ("imageFile", "videoFile", "audioFile", "fileName"):
+            v = str(ref.get(k) or "").strip()
+            if v:
+                return v
+    return ""
+
+
+def _collect_names(refs, limit: int) -> tuple[str, ...]:
+    out: list[str] = []
+    for ref in refs or []:
+        nm = _media_name(ref)
+        if nm and nm not in out:
+            out.append(nm)
+        if len(out) >= limit:
+            break
+    return tuple(out)
+
+
+def _merge_prompt(common: str, segment: str, widget_global: str = "") -> str:
+    parts = [p.strip() for p in (widget_global, common, segment) if p and str(p).strip()]
+    uniq: list[str] = []
+    for p in parts:
+        if p not in uniq:
+            uniq.append(p)
+    if not uniq:
+        raise ValueError("提示词不能为空 / Prompt cannot be empty.")
+    return "\n\n".join(uniq)
+
+
+def _frame_count_from_dict(item: dict, fps: float) -> int:
+    # Prefer seconds / durationSec when explicitly provided so custom fps & decimal seconds work cleanly
+    if item.get("seconds") is not None:
+        return frames_for_seconds(float(item["seconds"]), fps)
+    if item.get("durationSec") is not None:
+        return frames_for_seconds(float(item["durationSec"]), fps)
+    for key in ("frames", "frameCount", "length"):
+        if item.get(key):
+            return validate_frames(int(item[key]))
+    raise ValueError("分段条目缺少 seconds / durationSec / frames / frameCount / length。")
+
+
+def _normalize_task_type(val: str) -> str:
+    low = str(val or "").strip().lower()
+    if "t2v" in low or "文生" in low:
+        return "t2v"
+    if "i2v" in low or "fl2v" in low or "图生" in low or "首尾" in low:
+        return "i2v"
+    return "ref2v"
+
+
+def parse_timeline_data(
+    raw: str,
+    *,
+    task_type: str = "ref2v",
+    global_prompt: str = "",
+    width: int = 480,
+    height: int = 864,
+    ref_max_size: int = 864,
+    frame_rate: float = 24.0,
+    default_swap_enabled: bool = False,
+    default_pins: str = "",
+    default_keyframe_until: float = 0.9,
+    default_audio_mode: str = "generate",
+    override_swap_from_external: bool = False,
+) -> tuple[list[ShotSpec], TimelineLayout]:
+    text = (raw or "").strip()
+    if not text:
+        raise ValueError("时间轴为空且未接入外部 ShotGroup / Timeline is empty.")
+
+    data = json.loads(text)
+    if isinstance(data, list):
+        data = {"segments": data}
+    if not isinstance(data, dict):
+        raise ValueError("timeline_data 必须是 JSON 对象或列表。")
+
+    out_block = data.get("output") or {}
+    eff_w = snap_canvas(int(out_block.get("width") or data.get("width") or width))
+    eff_h = snap_canvas(int(out_block.get("height") or data.get("height") or height))
+    eff_ref_max = snap_canvas(int(out_block.get("longEdge") or data.get("refMaxSize") or ref_max_size))
+    eff_fps = float(data.get("frameRate") or frame_rate or FPS)
+    eff_task = _normalize_task_type(task_type)
+
+    layout = TimelineLayout(
+        width=eff_w,
+        height=eff_h,
+        ref_max_size=eff_ref_max,
+        frame_rate=eff_fps,
+        continuity_enabled=bool(out_block.get("continuityEnabled", False)),
+        continuity_overlap=int(out_block.get("continuityOverlapFrames") or 22),
+        continuity_mode=str(out_block.get("continuityMode") or "guide"),
+    )
+
+    g_block = data.get("global") or {}
+    r2v_ws = (data.get("batchWorkspaces") or {}).get("r2v") or {}
+    common_block = r2v_ws.get("globalCommon") or g_block
+    common_enabled = bool(common_block.get("commonEnabled", g_block.get("commonEnabled", False)))
+    common_prompt = str(common_block.get("prompt") or "") if common_enabled else ""
+    common_imgs = _collect_names(common_block.get("refs"), MAX_REF_IMAGES) if common_enabled else ()
+    common_vids = _collect_names(common_block.get("refVideos"), MAX_REF_VIDEOS) if common_enabled else ()
+    common_auds = _collect_names(common_block.get("refAudios"), MAX_REF_AUDIOS) if common_enabled else ()
+
+    raw_segs = data.get("segments") or r2v_ws.get("segments") or []
+    if not raw_segs:
+        raise ValueError("分段列表为空 / Segment list is empty.")
+    if len(raw_segs) > MAX_SEGMENTS:
+        raise ValueError(f"最多支持 {MAX_SEGMENTS} 个分段。")
+
+    shots: list[ShotSpec] = []
+    cursor = 0
+    for seg in raw_segs:
+        if seg.get("enabled") is False:
+            continue
+        fcount = _frame_count_from_dict(seg, eff_fps)
+        seg_imgs = _collect_names(seg.get("refs"), MAX_REF_IMAGES)
+        seg_vids = _collect_names(seg.get("refVideos"), MAX_REF_VIDEOS)
+        seg_auds = _collect_names(seg.get("refAudios"), MAX_REF_AUDIOS)
+
+        merged_imgs = tuple(dict.fromkeys([*common_imgs, *seg_imgs]))[:MAX_REF_IMAGES]
+        merged_vids = tuple(dict.fromkeys([*seg_vids, *common_vids]))[:MAX_REF_VIDEOS]
+        merged_auds = tuple(dict.fromkeys([*seg_auds, *common_auds]))[:MAX_REF_AUDIOS]
+        prompt = _merge_prompt(common_prompt, str(seg.get("prompt") or ""), global_prompt)
+        offset = int(seg.get("sourceOffset") if seg.get("sourceOffset") is not None else cursor)
+        if override_swap_from_external:
+            seg_swap = bool(default_swap_enabled)
+            seg_pins = str(default_pins or "").strip() if seg_swap else ""
+            seg_ku = float(default_keyframe_until)
+        else:
+            seg_swap = bool(seg.get("swapEnabled", default_swap_enabled))
+            raw_pins = seg.get("pins")
+            seg_pins = str(raw_pins if raw_pins not in (None, "") else default_pins).strip()
+            seg_ku = float(seg.get("keyframeUntil") if seg.get("keyframeUntil") is not None else default_keyframe_until)
+        seg_audio = str(seg.get("audioMode") or seg.get("audio_mode") or default_audio_mode).strip().lower()
+        if seg_audio not in ("generate", "forced", "none"):
+            seg_audio = default_audio_mode
+
+        shots.append(ShotSpec(
+            index=len(shots) + 1,
+            prompt=prompt,
+            negative_prompt=str(seg.get("negativePrompt") or ""),
+            frames=fcount,
+            continuity=bool(seg.get("continuityFromPrev", seg.get("continuity", True))),
+            task_type=eff_task,
+            swap_enabled=seg_swap,
+            pins=seg_pins,
+            keyframe_until=seg_ku,
+            audio_mode=seg_audio,
+            image_files=merged_imgs,
+            video_files=merged_vids,
+            audio_files=merged_auds,
+            first_frame_file=str(seg.get("firstFrame") or "").strip(),
+            last_frame_file=str(seg.get("lastFrame") or "").strip(),
+            source_offset=offset,
+        ))
+        cursor += fcount
+
+    if not shots:
+        raise ValueError("没有启用的分段。")
+    return shots, layout

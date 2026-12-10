@@ -1,0 +1,14 @@
+[project]
+name = "comfyui-tela-director-pro"
+version = "0.1.0"
+description = "Standalone bilingual ComfyUI plugin for sfumato-ai/tela: T2V, I2V, Ref2V, multi-segment director & optional Swap Pins with zero external plugin dependencies."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+
+[project.urls]
+Repository = "https://github.com/bank010/ComfyUI-Tela-Director-Pro"
+
+[tool.comfy]
+PublisherId = "bank010"
+DisplayName = "ComfyUI-Tela-Director-Pro"

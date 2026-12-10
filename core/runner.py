@@ -1,0 +1,515 @@
+"""Orchestrates t2v / i2v / ref2v (+ optional swap pins) execution through Tela C ABI."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+import numpy as np
+import torch
+
+from .plan import ShotSpec, TimelineLayout, snap_canvas
+from ..io_lib.comfy_bridge import resolve_from_comfy_objects
+from ..io_lib.media_io import (
+    audio_dict_to_pcm_f32,
+    ensure_ffmpeg_shim_dir,
+    extract_video_components,
+    join_audios,
+    load_audio_file,
+    load_image_tensor,
+    resolve_input_media,
+    save_png,
+    tensor_to_uint8_rgb,
+)
+from ..io_lib.paths import resolve_model_path
+from ..runtime.installer import find_executable, find_h3_library, plugin_root, runtime_root_from_executable, subprocess_env
+
+
+def _release_comfy_vram() -> None:
+    try:
+        import comfy.model_management as mm
+        mm.unload_all_models()
+        mm.soft_empty_cache()
+    except Exception:
+        pass
+    try:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def _check_interrupted() -> None:
+    try:
+        import comfy.model_management as mm
+        mm.throw_exception_if_processing_interrupted()
+    except ImportError:
+        pass
+
+
+def _update_progress(progress_file: Path, last_state: dict) -> None:
+    if not progress_file.is_file():
+        return
+    try:
+        data = json.loads(progress_file.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    step = int(data.get("step") or 0)
+    steps = max(1, int(data.get("steps") or 1))
+    seg = int(data.get("segment") or 1)
+    segs = max(1, int(data.get("segments") or 1))
+    total = steps * segs
+    cur = min(total, (seg - 1) * steps + step + 1)
+    if cur == last_state.get("cur"):
+        return
+    last_state["cur"] = cur
+    try:
+        from comfy.utils import ProgressBar
+        pbar = last_state.get("pbar")
+        if pbar is None or last_state.get("total") != total:
+            pbar = ProgressBar(total)
+            last_state["pbar"] = pbar
+            last_state["total"] = total
+        pbar.update_absolute(cur, total)
+    except Exception:
+        pass
+
+
+def _save_image_tensor_to_png(tensor: torch.Tensor, dst: Path) -> str:
+    arr = tensor_to_uint8_rgb(tensor)
+    save_png(arr[0], dst)
+    return str(dst)
+
+
+def _materialize_shot_media(
+    shot: ShotSpec,
+    layout: TimelineLayout,
+    work_dir: Path,
+    *,
+    extra_first_frame=None,
+    extra_last_frame=None,
+    extra_ref_images: tuple = (),
+    extra_ref_videos: tuple = (),
+    extra_ref_audios: tuple = (),
+    audio_mode: str = "generate",
+    seed: int = 0,
+    sampler: str = "euler",
+    steps: int = 8,
+    cfg_scale: float = 1.0,
+    ref_cache: str = "off",
+) -> dict:
+    seg_dir = work_dir / f"seg_{shot.index:03d}"
+    seg_dir.mkdir(parents=True, exist_ok=True)
+
+    first_frame_path = ""
+    last_frame_path = ""
+    sheet_paths: list[str] = []
+    guides_payload: list[dict] = []
+    audio_items: list[dict] = []
+
+    if shot.task_type == "i2v":
+        ff_t = shot.first_frame_tensor if shot.first_frame_tensor is not None else extra_first_frame
+        lf_t = shot.last_frame_tensor if shot.last_frame_tensor is not None else extra_last_frame
+        if ff_t is not None:
+            first_frame_path = _save_image_tensor_to_png(ff_t, seg_dir / "first_frame.png")
+        elif shot.first_frame_file:
+            t = load_image_tensor(resolve_input_media(shot.first_frame_file))
+            first_frame_path = _save_image_tensor_to_png(t, seg_dir / "first_frame.png")
+
+        if lf_t is not None:
+            last_frame_path = _save_image_tensor_to_png(lf_t, seg_dir / "last_frame.png")
+        elif shot.last_frame_file:
+            t = load_image_tensor(resolve_input_media(shot.last_frame_file))
+            last_frame_path = _save_image_tensor_to_png(t, seg_dir / "last_frame.png")
+    elif shot.task_type == "ref2v":
+        for t in (*shot.image_tensors, *extra_ref_images):
+            if t is None:
+                continue
+            arr = tensor_to_uint8_rgb(t)
+            for k in range(arr.shape[0]):
+                if len(sheet_paths) >= 9:
+                    break
+                p = seg_dir / f"pic_{len(sheet_paths) + 1:02d}.png"
+                save_png(arr[k], p)
+                sheet_paths.append(str(p))
+        for fn in shot.image_files:
+            if len(sheet_paths) >= 9:
+                break
+            t = load_image_tensor(resolve_input_media(fn))
+            sheet_paths.append(_save_image_tensor_to_png(t, seg_dir / f"pic_{len(sheet_paths) + 1:02d}.png"))
+
+        for v_obj in (*shot.video_inputs, *extra_ref_videos):
+            if v_obj is None or len(guides_payload) >= 3:
+                continue
+            vt, va = extract_video_components(v_obj, target_fps=24.0, max_frames=shot.frames)
+            idx = len(guides_payload) + 1
+            gp = seg_dir / f"video_{idx}.npy"
+            np.save(gp, tensor_to_uint8_rgb(vt), allow_pickle=False)
+            g_entry = {"npy": str(gp), "fps": 24.0, "megapixels": 0.28 if shot.swap_enabled else 0.23, "audio_npy": "", "audio_rate": 32000}
+            if va is not None:
+                pcm, sr = audio_dict_to_pcm_f32(va)
+                gap = seg_dir / f"video_{idx}_audio.npy"
+                np.save(gap, pcm, allow_pickle=False)
+                g_entry["audio_npy"] = str(gap)
+                g_entry["audio_rate"] = sr
+            guides_payload.append(g_entry)
+
+        for vfn in shot.video_files:
+            if len(guides_payload) >= 3:
+                break
+            vpath = resolve_input_media(vfn)
+            vt, va = extract_video_components(vpath, target_fps=24.0, max_frames=shot.frames)
+            idx = len(guides_payload) + 1
+            gp = seg_dir / f"video_{idx}.npy"
+            np.save(gp, tensor_to_uint8_rgb(vt), allow_pickle=False)
+            g_entry = {"npy": str(gp), "fps": 24.0, "megapixels": 0.28 if shot.swap_enabled else 0.23, "audio_npy": "", "audio_rate": 32000}
+            if va is not None:
+                pcm, sr = audio_dict_to_pcm_f32(va)
+                gap = seg_dir / f"video_{idx}_audio.npy"
+                np.save(gap, pcm, allow_pickle=False)
+                g_entry["audio_npy"] = str(gap)
+                g_entry["audio_rate"] = sr
+            guides_payload.append(g_entry)
+
+        for a_obj in (*shot.audio_inputs, *extra_ref_audios):
+            if a_obj is None or len(audio_items) >= 3:
+                continue
+            pcm, sr = audio_dict_to_pcm_f32(a_obj)
+            ap = seg_dir / f"audio_{len(audio_items) + 1}.npy"
+            np.save(ap, pcm, allow_pickle=False)
+            audio_items.append({"path": str(ap), "rate": sr})
+
+        for afn in shot.audio_files:
+            if len(audio_items) >= 3:
+                break
+            adict = load_audio_file(resolve_input_media(afn))
+            if adict is None:
+                continue
+            pcm, sr = audio_dict_to_pcm_f32(adict)
+            ap = seg_dir / f"audio_{len(audio_items) + 1}.npy"
+            np.save(ap, pcm, allow_pickle=False)
+            audio_items.append({"path": str(ap), "rate": sr})
+    else:
+        # t2v: if continuity feeds a tail guide or last frame in multi-segment t2v
+        if extra_ref_videos:
+            vt, va = extract_video_components(extra_ref_videos[0], target_fps=24.0, max_frames=shot.frames)
+            gp = seg_dir / "video_1.npy"
+            np.save(gp, tensor_to_uint8_rgb(vt), allow_pickle=False)
+            g_entry = {"npy": str(gp), "fps": 24.0, "megapixels": 0.23, "audio_npy": "", "audio_rate": 32000}
+            if va is not None:
+                pcm, sr = audio_dict_to_pcm_f32(va)
+                gap = seg_dir / "video_1_audio.npy"
+                np.save(gap, pcm, allow_pickle=False)
+                g_entry["audio_npy"] = str(gap)
+                g_entry["audio_rate"] = sr
+            guides_payload.append(g_entry)
+        elif extra_first_frame is not None:
+            first_frame_path = _save_image_tensor_to_png(extra_first_frame, seg_dir / "first_frame.png")
+
+    audio_npy = ""
+    audio_rate = 32000
+    audio_refs_payload: list[dict] = []
+    eff_audio_mode = shot.audio_mode or audio_mode
+
+    if len(audio_items) == 1:
+        audio_npy = audio_items[0]["path"]
+        audio_rate = audio_items[0]["rate"]
+    elif len(audio_items) > 1:
+        audio_refs_payload = audio_items
+        eff_audio_mode = "generate"
+
+    if eff_audio_mode == "forced":
+        has_single_guide_audio = len(guides_payload) == 1 and bool(guides_payload[0]["audio_npy"]) and not audio_refs_payload
+        if not audio_npy and not has_single_guide_audio:
+            eff_audio_mode = "generate"
+
+    # Format pins strictly to match sheet_paths count if user gave a single index like "0"
+    pins_str = (shot.pins or "").strip() if shot.swap_enabled else ""
+    if pins_str and len(sheet_paths) > 1 and "," not in pins_str and " " not in pins_str:
+        pins_str = ",".join(["none"] * (len(sheet_paths) - 1) + [pins_str])
+
+    return {
+        "index": shot.index,
+        "task_type": shot.task_type,
+        "swap_enabled": bool(shot.swap_enabled),
+        "pins": pins_str,
+        "keyframe_until": float(shot.keyframe_until),
+        "prompt": shot.prompt,
+        "prompt_neg": shot.negative_prompt,
+        "cfg_scale": float(cfg_scale),
+        "width": snap_canvas(layout.width),
+        "height": snap_canvas(layout.height),
+        "frames": int(shot.frames),
+        "seed": int(seed),
+        "sampler": sampler,
+        "steps": int(steps),
+        "first_frame": first_frame_path,
+        "last_frame": last_frame_path,
+        "sheet_paths": sheet_paths,
+        "sheet_megapixels": 0.92 if (sheet_paths and not shot.swap_enabled) else 0.0,
+        "guides": guides_payload,
+        "audio_npy": audio_npy,
+        "audio_rate": audio_rate,
+        "audio_refs": audio_refs_payload,
+        "audio_mode": eff_audio_mode,
+        "ref_cache": "" if ref_cache == "off" else ref_cache,
+        "output_npz": str(seg_dir / "output.npz"),
+    }
+
+
+def execute_shots(
+    shots: list[ShotSpec],
+    layout: TimelineLayout,
+    *,
+    model=None,
+    clip=None,
+    video_vae_obj=None,
+    audio_vae_obj=None,
+    checkpoint: str = "",
+    text_encoder: str = "",
+    video_vae: str = "",
+    audio_vae: str = "",
+    loras: list[str] = (),
+    sampler: str = "euler",
+    steps: int = 8,
+    cfg_scale: float = 1.0,
+    video_shift: float = 12.0,
+    audio_shift: float = 3.0,
+    spark: str = "on",
+    step_cache: str = "off",
+    step_cache_thresh: float = 0.25,
+    vram_budget: str = "auto",
+    seed: int = 7,
+    continuity: str = "off",
+    continuity_frames: int = 22,
+    clear_vram_between_segments: bool = True,
+    audio_mode: str = "generate",
+    ref_cache: str = "off",
+    quant: tuple[str, ...] = (),
+    extra_options: tuple[str, ...] = (),
+    shared_images: tuple = (),
+    shared_videos: tuple = (),
+    shared_audios: tuple = (),
+) -> tuple[torch.Tensor, dict, dict, float, int, str]:
+    exe = find_executable()
+    lib_path = find_h3_library(exe)
+    rt_root = runtime_root_from_executable(exe)
+    tokenizer_dir = rt_root / "assets" / "qwen2-tokenizer"
+    if not (tokenizer_dir / "vocab.json").is_file():
+        raise FileNotFoundError(f"缺少 tokenizer: {tokenizer_dir}")
+
+    if model is not None and clip is not None and video_vae_obj is not None and audio_vae_obj is not None:
+        ckpt_path, te_path, vvae_path, avae_path, model_loras = resolve_from_comfy_objects(
+            model, clip, video_vae_obj, audio_vae_obj,
+        )
+        resolved_loras = [*model_loras]
+    else:
+        ckpt_path = resolve_model_path("diffusion_models", checkpoint)
+        te_path = resolve_model_path("text_encoders", text_encoder)
+        vvae_path = resolve_model_path("vae", video_vae)
+        avae_path = resolve_model_path("vae", audio_vae)
+        resolved_loras = []
+
+    for item in loras:
+        if Path(item.rsplit(":", 2)[0]).is_file():
+            resolved_loras.append(item)
+            continue
+        parts = item.rsplit(":", 2)
+        if len(parts) == 3:
+            lp = resolve_model_path("loras", parts[0])
+            resolved_loras.append(f"{lp}:{parts[1]}:{parts[2]}")
+        else:
+            lp = resolve_model_path("loras", item)
+            resolved_loras.append(f"{lp}:1.0:branch")
+
+    base_tmp = Path(tempfile.gettempdir())
+    work_dir = Path(tempfile.mkdtemp(prefix="tela-pro-", dir=base_tmp))
+    shim_dir = ensure_ffmpeg_shim_dir(work_dir / "_bin")
+    env = subprocess_env(exe, extra_bin_dirs=(shim_dir,) if shim_dir else ())
+
+    try:
+        sequential_continuity = continuity in ("last_frame", "tail_guide") and len(shots) > 1
+        images_out: list[torch.Tensor] = []
+        audios_out: list[dict | None] = []
+        latents_out: list[torch.Tensor] = []
+        frame_counts: list[int] = []
+        report_lines = [
+            "ComfyUI-Tela-Director-Pro",
+            f"canvas={layout.width}x{layout.height} fps={layout.frame_rate:g} continuity={continuity}",
+            f"runtime={exe}",
+        ]
+
+        previous_frames: torch.Tensor | None = None
+        cursor = 0
+
+        def run_worker_batch(seg_payloads: list[dict], batch_tag: str) -> list[dict]:
+            progress_file = work_dir / f"progress_{batch_tag}.json"
+            manifest_path = work_dir / f"manifest_{batch_tag}.json"
+            manifest = {
+                "library": str(lib_path),
+                "progress_file": str(progress_file),
+                "clear_vram_between_segments": bool(clear_vram_between_segments),
+                "engine": {
+                    "checkpoint": str(ckpt_path),
+                    "text_encoder": str(te_path),
+                    "video_vae": str(vvae_path),
+                    "audio_vae": str(avae_path),
+                    "tokenizer": str(tokenizer_dir),
+                    "vram_budget": vram_budget,
+                    "sampler": sampler,
+                    "steps": int(steps),
+                    "shift": f"{video_shift:g}/{audio_shift:g}",
+                    "spark": spark,
+                    "step_cache": step_cache,
+                    "step_cache_thresh": float(step_cache_thresh),
+                    "loras": resolved_loras,
+                    "quant": list(quant),
+                },
+                "segments": seg_payloads,
+            }
+            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+            worker_py = plugin_root() / "core" / "worker.py"
+            _release_comfy_vram()
+            proc = subprocess.Popen(
+                [sys.executable, str(worker_py), str(manifest_path)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=env, cwd=str(work_dir),
+            )
+            last_state = {}
+            try:
+                while proc.poll() is None:
+                    _check_interrupted()
+                    _update_progress(progress_file, last_state)
+                    time.sleep(0.3)
+            except Exception:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                raise
+
+            stdout, stderr = proc.communicate()
+            if proc.returncode != 0:
+                err_txt = (stderr or b"").decode("utf-8", errors="replace").strip()
+                out_txt = (stdout or b"").decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"Tela Worker 失败 (exit {proc.returncode}):\n{err_txt[-2000:]}\n{out_txt[-500:]}")
+
+            results = []
+            for seg in seg_payloads:
+                with np.load(seg["output_npz"], allow_pickle=False) as npz:
+                    f_arr = npz["frames"]
+                    a_arr = npz["audio"]
+                    a_rate = int(npz["audio_rate"])
+                    lat_arr = npz["latent"] if "latent" in npz else None
+                    sample_ms = float(npz["sample_ms"])
+                    decode_ms = float(npz["decode_ms"])
+                    peak_mb = int(npz["peak_bytes"]) // (1024 * 1024)
+                results.append({
+                    "frames": torch.from_numpy(f_arr).float().div_(255.0).contiguous(),
+                    "audio": (
+                        {"waveform": torch.from_numpy(a_arr).transpose(0, 1).unsqueeze(0).contiguous(), "sample_rate": a_rate}
+                        if a_arr.shape[0] > 0 else None
+                    ),
+                    "latent": torch.from_numpy(lat_arr).unsqueeze(0).contiguous() if lat_arr is not None else None,
+                    "sample_ms": sample_ms,
+                    "decode_ms": decode_ms,
+                    "peak_mb": peak_mb,
+                })
+            return results
+
+        if not sequential_continuity:
+            payloads = [
+                _materialize_shot_media(
+                    s, layout, work_dir,
+                    extra_ref_images=shared_images,
+                    extra_ref_videos=shared_videos,
+                    extra_ref_audios=shared_audios,
+                    audio_mode=audio_mode,
+                    seed=seed, sampler=sampler, steps=steps, cfg_scale=cfg_scale, ref_cache=ref_cache,
+                )
+                for s in shots
+            ]
+            batch_res = run_worker_batch(payloads, "all")
+            for shot, seg, res in zip(shots, payloads, batch_res):
+                images_out.append(res["frames"])
+                audios_out.append(res["audio"])
+                if res["latent"] is not None:
+                    latents_out.append(res["latent"])
+                frame_counts.append(shot.frames)
+                t0 = cursor / layout.frame_rate
+                cursor += shot.frames
+                tag = f"{shot.task_type}{'+swap' if shot.swap_enabled else ''}"
+                report_lines.append(
+                    f"段 {shot.index:02d} [{tag}] {t0:05.2f}s–{cursor/layout.frame_rate:05.2f}s "
+                    f"{shot.frames}f | dit={res['sample_ms']/1000:.1f}s dec={res['decode_ms']/1000:.1f}s peak={res['peak_mb']}MB"
+                )
+        else:
+            for shot in shots:
+                ext_imgs = tuple(shared_images)
+                ext_vids = tuple(shared_videos)
+                ext_first = None
+                if shot.continuity and previous_frames is not None:
+                    if shot.task_type == "i2v":
+                        if shot.first_frame_tensor is None and not shot.first_frame_file:
+                            ext_first = previous_frames[-1:].contiguous()
+                    elif shot.task_type == "t2v":
+                        if continuity == "tail_guide":
+                            tail_n = min(continuity_frames, previous_frames.shape[0])
+                            ext_vids = (previous_frames[-tail_n:].contiguous(),)
+                        else:
+                            ext_first = previous_frames[-1:].contiguous()
+                    else:
+                        if continuity == "last_frame" and not shot.swap_enabled:
+                            ext_imgs = (*ext_imgs, previous_frames[-1:].contiguous())
+                        elif continuity == "tail_guide" and not shot.video_inputs and not shot.video_files and not ext_vids:
+                            tail_n = min(continuity_frames, previous_frames.shape[0])
+                            ext_vids = (previous_frames[-tail_n:].contiguous(),)
+                payload = _materialize_shot_media(
+                    shot, layout, work_dir,
+                    extra_first_frame=ext_first,
+                    extra_ref_images=ext_imgs,
+                    extra_ref_videos=ext_vids,
+                    extra_ref_audios=shared_audios,
+                    audio_mode=audio_mode,
+                    seed=seed, sampler=sampler, steps=steps, cfg_scale=cfg_scale, ref_cache=ref_cache,
+                )
+                res = run_worker_batch([payload], f"seg_{shot.index:03d}")[0]
+                previous_frames = res["frames"]
+                images_out.append(res["frames"])
+                audios_out.append(res["audio"])
+                if res["latent"] is not None:
+                    latents_out.append(res["latent"])
+                frame_counts.append(shot.frames)
+                t0 = cursor / layout.frame_rate
+                cursor += shot.frames
+                tag = f"{shot.task_type}{'+swap' if shot.swap_enabled else ''}"
+                report_lines.append(
+                    f"段 {shot.index:02d} [{tag}] {t0:05.2f}s–{cursor/layout.frame_rate:05.2f}s "
+                    f"{shot.frames}f | dit={res['sample_ms']/1000:.1f}s dec={res['decode_ms']/1000:.1f}s peak={res['peak_mb']}MB"
+                )
+
+        all_images = torch.cat(images_out, dim=0).contiguous()
+        joined_audio = join_audios(audios_out, frame_counts, fps=layout.frame_rate)
+        if latents_out and all(
+            lat.shape[0] == latents_out[0].shape[0]
+            and lat.shape[1] == latents_out[0].shape[1]
+            and lat.shape[3] == latents_out[0].shape[3]
+            and lat.shape[4] == latents_out[0].shape[4]
+            for lat in latents_out
+        ):
+            out_latent = {"samples": torch.cat(latents_out, dim=2).contiguous()}
+        else:
+            out_latent = {"samples": torch.zeros((1, 24, 1, layout.height // 16, layout.width // 16))}
+        report_lines.append(f"总计 {cursor} 帧 ({cursor/layout.frame_rate:.2f}s)")
+        return all_images, joined_audio, out_latent, float(layout.frame_rate), int(cursor), "\n".join(report_lines)
+    finally:
+        if os.environ.get("TELA_PRO_KEEP_TMP") != "1":
+            shutil.rmtree(work_dir, ignore_errors=True)

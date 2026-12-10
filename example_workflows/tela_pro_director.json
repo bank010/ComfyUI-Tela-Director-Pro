@@ -1,0 +1,107 @@
+{
+ "last_node_id": 8,
+ "last_link_id": 9,
+ "nodes": [
+  {
+   "id": 1,
+   "type": "UNETLoader",
+   "pos": [40, 80],
+   "size": [300, 82],
+   "outputs": [{"name": "MODEL", "type": "MODEL", "links": [1]}],
+   "widgets_values": ["DasiwaMinimaxH3_dasiwaREF2VAHybridV1.safetensors", "default"]
+  },
+  {
+   "id": 2,
+   "type": "LoraLoaderModelOnly",
+   "pos": [40, 200],
+   "size": [300, 82],
+   "inputs": [{"name": "model", "type": "MODEL", "link": 1}],
+   "outputs": [{"name": "MODEL", "type": "MODEL", "links": [2]}],
+   "widgets_values": ["loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors", 1.0]
+  },
+  {
+   "id": 3,
+   "type": "CLIPLoader",
+   "pos": [40, 320],
+   "size": [300, 106],
+   "outputs": [{"name": "CLIP", "type": "CLIP", "links": [3]}],
+   "widgets_values": ["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "minimax", "default"]
+  },
+  {
+   "id": 4,
+   "type": "VAELoader",
+   "pos": [40, 460],
+   "size": [300, 60],
+   "outputs": [{"name": "VAE", "type": "VAE", "links": [4]}],
+   "widgets_values": ["minimax_h3_video_vae_int8_convrot.safetensors"]
+  },
+  {
+   "id": 5,
+   "type": "VAELoader",
+   "pos": [40, 560],
+   "size": [300, 60],
+   "outputs": [{"name": "VAE", "type": "VAE", "links": [5]}],
+   "widgets_values": ["minimax_h3_audio_vae_fp32.safetensors"]
+  },
+  {
+   "id": 6,
+   "type": "TelaProDirector",
+   "pos": [400, 80],
+   "size": [800, 920],
+   "inputs": [
+    {"name": "model", "type": "MODEL", "link": 2},
+    {"name": "clip", "type": "CLIP", "link": 3},
+    {"name": "video_vae", "type": "VAE", "link": 4},
+    {"name": "audio_vae", "type": "VAE", "link": 5}
+   ],
+   "outputs": [
+    {"name": "images", "type": "IMAGE", "links": [6]},
+    {"name": "audio", "type": "AUDIO", "links": [7]},
+    {"name": "latent", "type": "LATENT", "links": []},
+    {"name": "fps", "type": "FLOAT", "links": [8]},
+    {"name": "frame_count", "type": "INT", "links": []},
+    {"name": "report", "type": "STRING", "links": []}
+   ],
+   "widgets_values": [
+    "ref2v — 参考生视频 (Reference to Video)",
+    "",
+    480, 864, "euler", 4, 1.0, 42, "randomize",
+    "",
+    12.0, 3.0, "spark", "ref_cache_auto", "上一段尾部引导", 22, true, 24.0
+   ]
+  },
+  {
+   "id": 7,
+   "type": "CreateVideo",
+   "pos": [1260, 80],
+   "size": [220, 120],
+   "inputs": [
+    {"name": "images", "type": "IMAGE", "link": 6},
+    {"name": "fps", "type": "FLOAT", "link": 8},
+    {"name": "audio", "type": "AUDIO", "link": 7}
+   ],
+   "outputs": [{"name": "VIDEO", "type": "VIDEO", "links": [9]}],
+   "widgets_values": [24, "auto", "sRGB", "auto", "none"]
+  },
+  {
+   "id": 8,
+   "type": "SaveVideo",
+   "pos": [1520, 80],
+   "size": [260, 140],
+   "inputs": [{"name": "video", "type": "VIDEO", "link": 9}],
+   "widgets_values": ["tela_pro/director_multi", "auto", "auto"]
+  }
+ ],
+ "links": [
+  [1, 1, 0, 2, 0, "MODEL"],
+  [2, 2, 0, 6, 0, "MODEL"],
+  [3, 3, 0, 6, 1, "CLIP"],
+  [4, 4, 0, 6, 2, "VAE"],
+  [5, 5, 0, 6, 3, "VAE"],
+  [6, 6, 0, 7, 0, "IMAGE"],
+  [7, 6, 1, 7, 2, "AUDIO"],
+  [8, 6, 3, 7, 1, "FLOAT"],
+  [9, 7, 0, 8, 0, "VIDEO"]
+ ],
+ "version": 0.4
+}
