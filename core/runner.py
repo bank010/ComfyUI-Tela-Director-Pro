@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -174,11 +175,13 @@ def _materialize_shot_media(
                 continue
             vt, va = extract_video_components(v_obj, target_fps=24.0, max_frames=shot.frames)
             if shot.swap_enabled and vt.shape[0] < shot.frames:
-                raise ValueError(
-                    f"人物替换 (Viggle Remake) 要求参考视频至少有 {shot.frames} 帧（按 24fps 约 {shot.frames / 24.0:.2f} 秒），"
-                    f"但当前视频只有 {vt.shape[0]} 帧（约 {vt.shape[0] / 24.0:.2f} 秒）。"
-                    f"请把本段「时长(秒)」调到 ≤ {vt.shape[0] / 24.0:.1f}s，或改用更长的参考视频（也可以关闭人物替换改用普通 Ref2V）。"
-                )
+                # Auto-trim remake target frames down to largest 17k+5 <= guide length so user doesn't hit frame-mismatch errors
+                max_valid = ((int(vt.shape[0]) - 5) // 17) * 17 + 5
+                if max_valid >= 5:
+                    shot = replace(shot, frames=max_valid)
+                    vt = vt[:max_valid]
+                else:
+                    raise ValueError(f"参考视频太短（只有 {vt.shape[0]} 帧），至少需要 5 帧。")
             idx = len(guides_payload) + 1
             gp = seg_dir / f"video_{idx}.npy"
             np.save(gp, tensor_to_uint8_rgb(vt), allow_pickle=False)
@@ -197,11 +200,15 @@ def _materialize_shot_media(
             vpath = resolve_input_media(vfn)
             vt, va = extract_video_components(vpath, target_fps=24.0, max_frames=shot.frames)
             if shot.swap_enabled and vt.shape[0] < shot.frames:
-                raise ValueError(
-                    f"人物替换 (Viggle Remake) 要求参考视频「{vfn}」至少有 {shot.frames} 帧（按 24fps 约 {shot.frames / 24.0:.2f} 秒），"
-                    f"但该视频只有 {vt.shape[0]} 帧（约 {vt.shape[0] / 24.0:.2f} 秒）。"
-                    f"请把本段「时长(秒)」调到 ≤ {vt.shape[0] / 24.0:.1f}s，或改用更长的参考视频。"
-                )
+                max_valid = ((int(vt.shape[0]) - 5) // 17) * 17 + 5
+                if max_valid >= 5:
+                    shot = replace(shot, frames=max_valid)
+                    vt = vt[:max_valid]
+                    if va is not None:
+                        from ..io_lib.media_io import slice_audio_for_frames
+                        va = slice_audio_for_frames(va, 0, max_valid, 24.0)
+                else:
+                    raise ValueError(f"参考视频「{vfn}」太短（只有 {vt.shape[0]} 帧），至少需要 5 帧。")
             idx = len(guides_payload) + 1
             gp = seg_dir / f"video_{idx}.npy"
             np.save(gp, tensor_to_uint8_rgb(vt), allow_pickle=False)
@@ -480,17 +487,18 @@ def execute_shots(
             ]
             batch_res = run_worker_batch(payloads, "all")
             for shot, seg, res in zip(shots, payloads, batch_res):
+                actual_f = int(res["frames"].shape[0])
                 images_out.append(res["frames"])
                 audios_out.append(res["audio"])
                 if res["latent"] is not None:
                     latents_out.append(res["latent"])
-                frame_counts.append(shot.frames)
+                frame_counts.append(actual_f)
                 t0 = cursor / layout.frame_rate
-                cursor += shot.frames
+                cursor += actual_f
                 tag = f"{shot.task_type}{'+swap' if shot.swap_enabled else ''}"
                 report_lines.append(
                     f"段 {shot.index:02d} [{tag}] {t0:05.2f}s–{cursor/layout.frame_rate:05.2f}s "
-                    f"{shot.frames}f | dit={res['sample_ms']/1000:.1f}s dec={res['decode_ms']/1000:.1f}s peak={res['peak_mb']}MB"
+                    f"{actual_f}f | dit={res['sample_ms']/1000:.1f}s dec={res['decode_ms']/1000:.1f}s peak={res['peak_mb']}MB"
                 )
         else:
             for shot in shots:
@@ -523,18 +531,19 @@ def execute_shots(
                     seed=seed, sampler=sampler, steps=steps, cfg_scale=cfg_scale, ref_cache=ref_cache, knots=knots_csv,
                 )
                 res = run_worker_batch([payload], f"seg_{shot.index:03d}")[0]
+                actual_f = int(res["frames"].shape[0])
                 previous_frames = res["frames"]
                 images_out.append(res["frames"])
                 audios_out.append(res["audio"])
                 if res["latent"] is not None:
                     latents_out.append(res["latent"])
-                frame_counts.append(shot.frames)
+                frame_counts.append(actual_f)
                 t0 = cursor / layout.frame_rate
-                cursor += shot.frames
+                cursor += actual_f
                 tag = f"{shot.task_type}{'+swap' if shot.swap_enabled else ''}"
                 report_lines.append(
                     f"段 {shot.index:02d} [{tag}] {t0:05.2f}s–{cursor/layout.frame_rate:05.2f}s "
-                    f"{shot.frames}f | dit={res['sample_ms']/1000:.1f}s dec={res['decode_ms']/1000:.1f}s peak={res['peak_mb']}MB"
+                    f"{actual_f}f | dit={res['sample_ms']/1000:.1f}s dec={res['decode_ms']/1000:.1f}s peak={res['peak_mb']}MB"
                 )
 
         all_images = torch.cat(images_out, dim=0).contiguous()

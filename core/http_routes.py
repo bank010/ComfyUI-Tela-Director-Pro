@@ -148,6 +148,36 @@ async def route_view_thumb(request: web.Request) -> web.Response:
     return web.Response(body=buf.tobytes(), content_type="image/jpeg")
 
 
+async def route_view_media(request: web.Request) -> web.Response:
+    """Serve raw input media (video/audio/image) with Range support for inline playback."""
+    rel = str(request.query.get("file") or "").strip()
+    if not rel:
+        return web.Response(status=400)
+    base = _input_dir()
+    target = (base / rel).resolve()
+    if not str(target).startswith(str(base)) or not target.is_file():
+        return web.Response(status=404)
+    return web.FileResponse(target)
+
+
+async def route_probe_audio(request: web.Request) -> web.Response:
+    """Return audio duration in seconds using ffmpeg/wave/cv2."""
+    rel = str(request.query.get("file") or "").strip()
+    if not rel:
+        return web.json_response({"error": "missing file"}, status=400)
+    base = _input_dir()
+    target = (base / rel).resolve()
+    if not str(target).startswith(str(base)) or not target.is_file():
+        return web.json_response({"error": f"file not found: {rel}"}, status=404)
+    import re, subprocess
+    proc = subprocess.run([find_ffmpeg(), "-i", str(target)], capture_output=True, text=True, check=False)
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", proc.stderr or "")
+    dur = 0.0
+    if m:
+        dur = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    return web.json_response({"duration": dur})
+
+
 def register_routes() -> bool:
     try:
         from server import PromptServer
@@ -163,7 +193,9 @@ def register_routes() -> bool:
     r.get("/tela_pro/list_media")(route_list_media)
     r.get("/tela_pro/probe_video")(route_probe_video)
     r.post("/tela_pro/probe_video")(route_probe_video)
+    r.get("/tela_pro/probe_audio")(route_probe_audio)
     r.post("/tela_pro/upload_media")(route_upload_media)
     r.get("/tela_pro/thumb")(route_view_thumb)
+    r.get("/tela_pro/media")(route_view_media)
     _REGISTERED.add(key)
     return True

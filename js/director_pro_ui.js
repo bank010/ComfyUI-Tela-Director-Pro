@@ -38,10 +38,11 @@ const I18N = {
         firstFrame: "首帧 (First Frame)",
         lastFrame: "尾帧 (Last Frame)",
         refPics: "参考图片 (&lt;Picture 1..3&gt;)",
-        refAv: "参考视频 / 参考音频",
+        refVids: "参考视频 (&lt;Video 1..3&gt;)",
+        refAuds: "参考音频 (&lt;Audio 1..3&gt;)",
         picSlot: (i) => `图片${i}`,
-        vidSlot: "参考视频 <Video 1>",
-        audSlot: "参考音频 <Audio 1>",
+        vidSlot: (i) => `视频${i}`,
+        audSlot: (i) => `音频${i}`,
         promptTitle: "本组提示词",
         promptHintI2V: "描述首尾帧之间的动作与声音",
         promptHintR2V: "可用 &lt;Picture 1&gt; / &lt;Video 1&gt; / &lt;Audio 1&gt;",
@@ -92,10 +93,11 @@ const I18N = {
         firstFrame: "First Frame",
         lastFrame: "Last Frame",
         refPics: "Reference Pictures (&lt;Picture 1..3&gt;)",
-        refAv: "Reference Video / Audio",
+        refVids: "Reference Videos (&lt;Video 1..3&gt;)",
+        refAuds: "Reference Audios (&lt;Audio 1..3&gt;)",
         picSlot: (i) => `Picture ${i}`,
-        vidSlot: "Ref Video <Video 1>",
-        audSlot: "Ref Audio <Audio 1>",
+        vidSlot: (i) => `Video ${i}`,
+        audSlot: (i) => `Audio ${i}`,
         promptTitle: "Segment Prompt",
         promptHintI2V: "Describe motion and audio between keyframes",
         promptHintR2V: "Use &lt;Picture 1&gt; / &lt;Video 1&gt; / &lt;Audio 1&gt;",
@@ -198,14 +200,33 @@ function ensureStyles() {
         .tp-slots-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
         .tp-slot {
             background: #0d1015; border: 1px dashed #374152; border-radius: 5px;
-            min-height: 76px; position: relative; display: flex; flex-direction: column;
+            min-height: 84px; position: relative; display: flex; flex-direction: column;
             align-items: center; justify-content: center; padding: 4px; text-align: center;
             cursor: pointer; overflow: hidden; gap: 2px;
         }
         .tp-slot.filled { border-style: solid; border-color: #3d7a5e; }
-        .tp-slot img { max-width: 100%; max-height: 52px; object-fit: cover; border-radius: 3px; }
+        .tp-slot img { max-width: 100%; max-height: 56px; object-fit: cover; border-radius: 3px; }
+        .tp-slot video { width: 100%; height: 64px; object-fit: cover; border-radius: 3px; background: #000; display: block; }
         .tp-slot-lbl { font-size: 10px; color: #8c96a8; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .tp-slot-actions { position: absolute; top: 2px; right: 2px; }
+        .tp-slot-actions { position: absolute; top: 2px; right: 2px; z-index: 3; display: flex; gap: 2px; }
+        .tp-slot-play {
+            position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+            background: rgba(0,0,0,0.22); z-index: 2; pointer-events: none;
+        }
+        .tp-slot-play-btn {
+            pointer-events: auto; width: 26px; height: 26px; border-radius: 50%;
+            background: rgba(15,18,24,0.82); color: #fff; border: 1px solid rgba(255,255,255,0.28);
+            font-size: 11px; display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0;
+        }
+        .tp-slot-play-btn:hover { background: #226b49; border-color: #8ee0b2; }
+        .tp-slot-dur {
+            position: absolute; bottom: 18px; right: 4px; z-index: 3;
+            background: rgba(10,12,16,0.85); color: #e4e8f0; border-radius: 3px;
+            font-size: 10px; padding: 0 4px; font-variant-numeric: tabular-nums; pointer-events: none;
+        }
+        .tp-slot.audio-slot { min-height: 62px; }
+        .tp-slot.audio-slot .tp-slot-dur { position: static; margin-left: 4px; }
+        .tp-slot-audio-row { display: flex; align-items: center; justify-content: center; gap: 4px; }
         .tp-slot-mini {
             background: rgba(15,18,24,0.85); color: #e4e8f0; border: 1px solid #445066;
             border-radius: 3px; font-size: 9px; padding: 1px 4px; cursor: pointer;
@@ -403,14 +424,134 @@ function hideTimelineWidget(widget) {
     if (widget.inputEl) widget.inputEl.style.display = "none";
 }
 
+const _mediaDurCache = new Map();
+
+function formatMediaDur(sec) {
+    if (!Number.isFinite(sec) || sec <= 0) return "";
+    const s = Math.round(sec);
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, "0")}`;
+}
+
 function makeSlot(label, value, kind, t, onChange) {
     const slot = document.createElement("div");
     slot.className = "tp-slot" + (value ? " filled" : "");
-    if (value && (kind === "image" || kind === "video")) {
+    if (value && kind === "image") {
         const img = document.createElement("img");
         img.src = `/tela_pro/thumb?file=${encodeURIComponent(value)}`;
-        img.onerror = () => { img.style.display = "none"; };
+        img.onerror = () => {
+            if (!img._retried) {
+                img._retried = true;
+                img.src = `/tela_pro/media?file=${encodeURIComponent(value)}`;
+            } else {
+                img.style.display = "none";
+            }
+        };
         slot.appendChild(img);
+    } else if (value && kind === "video") {
+        const thumbImg = document.createElement("img");
+        thumbImg.src = `/tela_pro/thumb?file=${encodeURIComponent(value)}`;
+        thumbImg.style.cssText = "width:100%;height:64px;object-fit:cover;border-radius:3px;display:block;";
+        thumbImg.onerror = () => { thumbImg.style.display = "none"; };
+
+        const vid = document.createElement("video");
+        vid.src = `/tela_pro/media?file=${encodeURIComponent(value)}`;
+        vid.preload = "metadata";
+        vid.playsInline = true;
+        vid.loop = true;
+        vid.style.display = "none";
+        slot.append(thumbImg, vid);
+
+        const durTag = document.createElement("span");
+        durTag.className = "tp-slot-dur";
+        const cached = _mediaDurCache.get(value);
+        if (cached) durTag.textContent = formatMediaDur(cached);
+        slot.appendChild(durTag);
+
+        const updateDur = (d) => {
+            if (Number.isFinite(d) && d > 0) {
+                _mediaDurCache.set(value, d);
+                durTag.textContent = formatMediaDur(d);
+            }
+        };
+        vid.onloadedmetadata = () => updateDur(vid.duration);
+        if (!cached) {
+            api.fetchApi(`/tela_pro/probe_video?file=${encodeURIComponent(value)}`)
+                .then((r) => (r.ok ? r.json() : null))
+                .then((d) => { if (d?.duration) updateDur(d.duration); })
+                .catch(() => {});
+        }
+
+        const playWrap = document.createElement("div");
+        playWrap.className = "tp-slot-play";
+        const playBtn = document.createElement("button");
+        playBtn.type = "button";
+        playBtn.className = "tp-slot-play-btn";
+        playBtn.textContent = "▶";
+        playBtn.onclick = (e) => {
+            e.stopPropagation();
+            if (vid.paused) {
+                thumbImg.style.display = "none";
+                vid.style.display = "block";
+                vid.play().catch(() => {});
+                playBtn.textContent = "⏸";
+            } else {
+                vid.pause();
+                playBtn.textContent = "▶";
+            }
+        };
+        vid.onpause = () => { playBtn.textContent = "▶"; };
+        vid.onplay = () => { playBtn.textContent = "⏸"; };
+        playWrap.appendChild(playBtn);
+        slot.appendChild(playWrap);
+    } else if (value && kind === "audio") {
+        slot.classList.add("audio-slot");
+        const aud = document.createElement("audio");
+        aud.src = `/tela_pro/media?file=${encodeURIComponent(value)}`;
+        aud.preload = "metadata";
+        slot.appendChild(aud);
+
+        const row = document.createElement("div");
+        row.className = "tp-slot-audio-row";
+
+        const playBtn = document.createElement("button");
+        playBtn.type = "button";
+        playBtn.className = "tp-slot-play-btn";
+        playBtn.textContent = "▶";
+        playBtn.onclick = (e) => {
+            e.stopPropagation();
+            if (aud.paused) {
+                aud.play().catch(() => {});
+                playBtn.textContent = "⏸";
+            } else {
+                aud.pause();
+                playBtn.textContent = "▶";
+            }
+        };
+        aud.onended = () => { playBtn.textContent = "▶"; };
+
+        const durTag = document.createElement("span");
+        durTag.className = "tp-slot-dur";
+        const cached = _mediaDurCache.get(value);
+        if (cached) durTag.textContent = formatMediaDur(cached);
+
+        const updateDur = (d) => {
+            if (Number.isFinite(d) && d > 0) {
+                _mediaDurCache.set(value, d);
+                durTag.textContent = formatMediaDur(d);
+            }
+        };
+        aud.onloadedmetadata = () => updateDur(aud.duration);
+        if (!cached) {
+            api.fetchApi(`/tela_pro/probe_audio?file=${encodeURIComponent(value)}`)
+                .then((r) => (r.ok ? r.json() : null))
+                .then((d) => { if (d?.duration) updateDur(d.duration); })
+                .catch(() => {});
+        }
+
+        row.append(playBtn, durTag);
+        slot.appendChild(row);
     }
     const lbl = document.createElement("div");
     lbl.className = "tp-slot-lbl";
@@ -563,6 +704,12 @@ function attachDirectorUI(node) {
         fpsInp.className = "tp-input";
         fpsInp.style.width = "54px";
         fpsInp.value = String(fps);
+        fpsInp.oninput = () => {
+            const v = parseFloat(fpsInp.value);
+            if (!Number.isFinite(v) || v < 1) return;
+            state.frameRate = Math.min(120, Math.round(v * 10) / 10);
+            syncToWidget();
+        };
         fpsInp.onchange = () => {
             const v = parseFloat(fpsInp.value);
             state.frameRate = Number.isFinite(v) && v >= 1 ? Math.min(120, Math.round(v * 10) / 10) : 24;
@@ -702,10 +849,19 @@ function attachDirectorUI(node) {
         secInp.className = "tp-input";
         secInp.style.width = "64px";
         secInp.value = String(seg.seconds ?? 3.0);
-        secInp.onchange = () => {
+        const commitSec = () => {
             const v = parseFloat(secInp.value);
-            seg.seconds = Number.isFinite(v) && v >= 0.2 ? Math.round(v * 100) / 100 : 3.0;
+            if (!Number.isFinite(v) || v < 0.2) return;
+            seg.seconds = Math.round(v * 100) / 100;
             syncToWidget();
+        };
+        secInp.oninput = () => {
+            commitSec();
+            const fNow = calcFramesFromSeconds(seg.seconds ?? 3.0, fps);
+            fHint.textContent = t.framesBadge(fNow);
+        };
+        secInp.onchange = () => {
+            commitSec();
             renderUI();
         };
         secLbl.appendChild(secInp);
@@ -834,15 +990,37 @@ function attachDirectorUI(node) {
 
                 seg.refVideos = seg.refVideos || [];
                 seg.refAudios = seg.refAudios || [];
-                const avSec = document.createElement("div");
-                avSec.className = "tp-media-sec";
-                avSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.refAv}</span></div>`;
-                const avGrid = document.createElement("div");
-                avGrid.className = "tp-slots-2";
-                avGrid.appendChild(makeSlot(t.vidSlot, seg.refVideos[0] || "", "video", t, (v) => { seg.refVideos = v ? [v] : []; syncToWidget(); renderUI(); }));
-                avGrid.appendChild(makeSlot(t.audSlot, seg.refAudios[0] || "", "audio", t, (v) => { seg.refAudios = v ? [v] : []; syncToWidget(); renderUI(); }));
-                avSec.appendChild(avGrid);
-                leftCol.append(imgSec, avSec);
+
+                const vidSec = document.createElement("div");
+                vidSec.className = "tp-media-sec";
+                vidSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.refVids}</span><span>${seg.refVideos.filter(Boolean).length}/3</span></div>`;
+                const vidGrid = document.createElement("div");
+                vidGrid.className = "tp-slots";
+                for (let i = 0; i < 3; i++) {
+                    vidGrid.appendChild(makeSlot(t.vidSlot(i + 1), seg.refVideos[i] || "", "video", t, (v) => {
+                        seg.refVideos[i] = v;
+                        seg.refVideos = seg.refVideos.filter(Boolean);
+                        syncToWidget();
+                        renderUI();
+                    }));
+                }
+                vidSec.appendChild(vidGrid);
+
+                const audSec = document.createElement("div");
+                audSec.className = "tp-media-sec";
+                audSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.refAuds}</span><span>${seg.refAudios.filter(Boolean).length}/3</span></div>`;
+                const audGrid = document.createElement("div");
+                audGrid.className = "tp-slots";
+                for (let i = 0; i < 3; i++) {
+                    audGrid.appendChild(makeSlot(t.audSlot(i + 1), seg.refAudios[i] || "", "audio", t, (v) => {
+                        seg.refAudios[i] = v;
+                        seg.refAudios = seg.refAudios.filter(Boolean);
+                        syncToWidget();
+                        renderUI();
+                    }));
+                }
+                audSec.appendChild(audGrid);
+                leftCol.append(imgSec, vidSec, audSec);
             }
 
             const rightCol = document.createElement("div");
@@ -894,10 +1072,36 @@ function attachDirectorUI(node) {
     delete domWidget.computeSize;
     node._telaProDomWidget = domWidget;
     node._telaProReload = () => {
-        state = parseState(timelineWidget.value);
+        const stateFromWidget = parseState(timelineWidget.value);
+        // Only overwrite fps from widget if widget explicitly differs from default or state was freshly loaded
+        if (fpsWidget && Number(fpsWidget.value) > 0 && !node._telaProReloaded) {
+            state = stateFromWidget;
+        } else {
+            state = stateFromWidget;
+        }
+        node._telaProReloaded = true;
         renderUI();
     };
     node._telaProRender = renderUI;
+
+    // Also flush any in-progress inputs right before queuePrompt serializes the graph
+    if (app.queuePrompt && !app._telaProQueuePatched) {
+        const origQueue = app.queuePrompt.bind(app);
+        app.queuePrompt = function (...args) {
+            const g = app.graph;
+            for (const n of g?._nodes || g?.nodes || []) {
+                n._telaProFlush?.();
+            }
+            return origQueue(...args);
+        };
+        app._telaProQueuePatched = true;
+    }
+    node._telaProFlush = () => {
+        if (document.activeElement && container.contains(document.activeElement)) {
+            document.activeElement.dispatchEvent(new Event("change"));
+        }
+        syncToWidget();
+    };
 
     syncToWidget();
     renderUI();

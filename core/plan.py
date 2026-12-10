@@ -162,7 +162,7 @@ def parse_timeline_data(
     eff_w = snap_canvas(int(out_block.get("width") or data.get("width") or width))
     eff_h = snap_canvas(int(out_block.get("height") or data.get("height") or height))
     eff_ref_max = snap_canvas(int(out_block.get("longEdge") or data.get("refMaxSize") or ref_max_size))
-    eff_fps = float(data.get("frameRate") or frame_rate or FPS)
+    eff_fps = float(frame_rate or data.get("frameRate") or FPS)
     eff_task = _normalize_task_type(task_type)
 
     layout = TimelineLayout(

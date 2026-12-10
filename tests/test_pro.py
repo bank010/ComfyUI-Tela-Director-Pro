@@ -62,8 +62,8 @@ class TestPlan(unittest.TestCase):
         )
         self.assertTrue(all((not s.swap_enabled) and s.pins == "" for s in shots_ext_off))
 
-        # Custom frame rate (e.g. 30fps * 3.0s = 90)
-        shots_30, layout_30 = parse_timeline_data(json.dumps({"frameRate": 30.0, "segments": [{"seconds": 3.0, "prompt": "hi"}]}), frame_rate=24.0)
+        # Custom frame rate: node frame_rate parameter overrides stale frameRate in JSON
+        shots_30, layout_30 = parse_timeline_data(json.dumps({"frameRate": 24.0, "segments": [{"seconds": 3.0, "prompt": "hi"}]}), frame_rate=30.0)
         self.assertEqual(layout_30.frame_rate, 30.0)
         self.assertEqual(shots_30[0].frames, 90)
 
