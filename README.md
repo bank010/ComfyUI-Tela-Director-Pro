@@ -1,44 +1,133 @@
 # ComfyUI-Tela-Director-Pro
 
-精简、中英文双语、零外部插件依赖的 ComfyUI + [`sfumato-ai/tela`](https://github.com/sfumato-ai/tela) 长视频导演台与视频生成插件，全部模型直接接入 ComfyUI 官方标准节点（`UNETLoader` / `LoraLoaderModelOnly` / `CLIPLoader(type=minimax)` / `VAELoader`）。
+基于官方 C++ / CUDA 推理引擎 [**sfumato-ai/tela**](https://github.com/sfumato-ai/tela) 打造的独立 ComfyUI 插件，专为 **MiniMax-H3** 与 **Viggle Remake** 长视频生成、参考生视频与人物替换而设计。
 
-## 节点列表（一共 8 个）
-
-| 节点 | 用途 |
-|---|---|
-| `Tela Pro Director (多段导演台)` | 多段长视频主节点：支持 `ref2v` / `i2v` / `t2v`，内置可视化时间轴、中英文切换、小数秒数、自定义帧率、每段独立声音与 Pins 人物替换，也可外接 `shot_groups` |
-| `Tela Pro Shot Group (分段积木)` | 纯接线模式积木，串联后接入 `Tela Pro Director.shot_groups` |
-| `Tela Pro Ref2V (参考生视频)` | 单段参考生视频（图片 / 视频 / 音频 + 可选接 `Swap Pins`） |
-| `Tela Pro I2V (图生视频/首尾帧)` | 单段图生视频 / 首尾帧 |
-| `Tela Pro T2V (文生视频)` | 单段文生视频 |
-| `Tela Pro Swap Pins (人物替换开关)` | 独立人物替换开关节点（`enabled=True/False`、`pins`、`keyframe_until`） |
-| `Tela Pro Runtime Settings (高级设置)` | 可选节点：覆盖显存预算、量化精度（`W4A8` / `NVFP4` / `INT8`）与缓存阈值 |
-| `Tela Pro Check Runtime (运行时检查)` | 检查 GPU 架构与 Tela ABI，支持一键下载安装官方运行时到 `.runtime/` |
+> **核心特色**：
+> - **零外部插件依赖**：不依赖 `ComfyUI-Mie-Tela` 或 `ComfyUI_MiniMaxH3_Director`，插件首次运行或通过检查节点即可自动下载官方 `sfumato-ai/tela` 运行时（支持 CUDA 12.8 / 13.4，直通 `libh3.so` ABI v5）。
+> - **100% 接入 ComfyUI 官方模型生态**：`UNETLoader`、`LoraLoaderModelOnly`、`CLIPLoader(type=minimax)`、`VAELoader` 直接连线，自动解析权重路径与 LoRA 分支（`:branch`）。
+> - **中英文双语导演台 UI**：内置多段可视化时间轴，支持小数秒数、自定义输出帧率、每段独立声音控制（生成/原声/静音）、每段独立人物替换开关（`Pins`）以及跨段连续性接力。
 
 ---
 
-## 参数说明（每个参数是干啥的）
+## 一、为什么选择 Tela 引擎？（Engine Capabilities）
 
-### 1. 模型与任务输入
-- **`model` / `clip` / `video_vae` / `audio_vae`**：全部直接接 ComfyUI 官方加载器。`Ref2V` 用 `ref2va` UNET，`I2V`/`T2V` 用 `fl2va` UNET；`CLIPLoader` 的 `type` 必须选 `minimax`；`audio_vae` 必须选 `minimax_h3_audio_vae_fp32`。
-- **`task_type`**（导演台）：切换整条时间轴的任务类型：`ref2v`（参考生视频）、`i2v`（图生视频/首尾帧）、`t2v`（文生视频）。（`ref2v` 的共享提示词与共享参考素材直接在导演台下方的「公共参数」里启用即可）
+本插件底层完整调用 `sfumato-ai/tela` 原生 `libh3.so`（`h3_open_ex` / `h3_set` / `h3_render` / `h3_free_vram`），带来纯 Python/PyTorch 方案难以同时兼顾的能力：
 
-### 2. 分辨率、帧率与时长
-- **`width` / `height`**：输出宽高（像素，自动对齐为 32 倍数）。竖屏常用 `480×864`（快测）或 `736×1312`（高清），横屏对调即可。
-- **`seconds` / `时长(秒)`**：视频时长（支持小数如 `1.5`、`3.2`），内部按当前 `frame_rate` 自动对齐到 MiniMax H3 所需的 `17k+5` 帧网格。
-- **`frame_rate`（帧率）**：输出帧率（默认 `24.0`），控制秒数换算帧数及导出视频 `fps`。
+1. **原生低比特加速与量化支持（无需手动重导出）**
+   - **RTX 50 系列（Blackwell `sm_120`/`sm_121`）**：原生支持 **NVFP4 / NVFP4A8** DiT 与 **FP4 / FP8 Attention**，单卡 24–32GB 显存即可高速运行 33B 规模 MiniMax-H3 与 Viggle Remake 模型。
+   - **RTX 30 / 40 系列（Ampere `sm_86` / Ada `sm_89`）**：原生支持 **INT4 (`W4A8`)** 与 **INT8-ConvRot** 量化权重及块流式（`vram-budget`）显存调度，最低可在 6GB–12GB 显存上跑通长视频。
+2. **Sparse Spark Attention & 步间/参考缓存加速**
+   - **Spark Attention (`spark=on`)**：Tela 为 MiniMax-H3 定制的稀疏注意力算子，长视频计算提速明显且能有效稳住背景细节。
+   - **DnA 参考 KV 复用 (`ref_cache=auto/dna`)**：在 `Ref2V` 多图/参考视频生成中缓存参考 token 的 KV 状态，减少重复编码与注意力开销。
+   - **Step Caching (`TeaCache` / `Taylor` / `Reuse`)**：在 25–32 步无蒸馏底模上跳过冗余步数，显著缩短单段渲染耗时。
+3. **官方核心任务与人物替换机制**
+   - **T2V（文生视频）**：`FL2VA` / `T2VA` 底模直接同步生成画面 + 32kHz 立体声配音与音效。
+   - **I2V / FL2V（图生视频 / 首尾帧）**：`FL2VA` 支持单首帧、单尾帧或首尾帧平滑过渡。
+   - **Ref2V（多模态参考生视频）**：`Ref2VA` 支持最多 9 张 `<Picture>` + 3 段 `<Video>` + 3 条 `<Audio>`（ABI v5 独立音色绑定），同一节点内即可实现人物一致性控制、动作迁移、多说话人配音或换装换景。
+   - **Viggle Remake 人物替换（`Swap Pins`）**：配合官方 `viggle-remake-swap-nvfp4` / `int4` 权重启用 `remake=on`、`6` 步官方 Remake Sigma 日程与 `--pins` 关键帧锁定（如 `0`、`none,0`、`keyframe-until=0.9`），保留原视频人物动作、镜头构图与原声，只将人物主体稳定替换为指定角色。
+4. **多段长视频导演台（段间零重载 & 连续性接力）**
+   - 同一个 `libh3.so` 引擎实例内通过 `h3_set` 连续切换分段、每段结束后自动 `h3_free_vram` 释放临时缓存，避免反复重载 12–27GB 模型权重。
+   - 支持 **关闭**、**上一段末帧**、**上一段尾部引导（`tail_guide`）** 三种段间衔接模式。
+
+---
+
+## 二、节点总览（共 8 个模块化节点）
+
+| 节点名 | 作用说明 |
+|---|---|
+| **`Tela Pro Director (多段导演台)`** | 长视频主控台：切换 `ref2v` / `i2v` / `t2v`，内置可视化时间轴（中英文 `ZH/EN` 切换、小数秒数、自定义帧率、每段声音与 `Pins` 开关），也支持接入 `shot_groups` 积木链 |
+| **`Tela Pro Shot Group (分段积木)`** | 纯连线式多段积木：串联多个片段后接入导演台 `shot_groups`（适合接入上游动态图像/视频节点） |
+| **`Tela Pro Ref2V (参考生视频)`** | 单段参考生视频：直连 `picture_1..3`、`video_1`、`audio_1..2`，可选接 `pins_cfg` 做人物替换 |
+| **`Tela Pro I2V (图生视频/首尾帧)`** | 单段图生视频 / 首尾帧过渡 |
+| **`Tela Pro T2V (文生视频)`** | 单段纯文本生成有声视频 |
+| **`Tela Pro Swap Pins (人物替换开关)`** | 独立人物替换开关（`enabled` 启用/禁用、`pins` 帧索引、`keyframe_until`）；接上导演台时统一接管各段开关，断开则恢复逐段控制 |
+| **`Tela Pro Runtime Settings (高级设置)`** | 可选底层覆盖面板：`vram_budget` 显存上限、`quant_dit` / `quant_attn` / `quant_text` 精度与 `step_cache_thresh` |
+| **`Tela Pro Check Runtime (运行时检查)`** | 检测 GPU 架构与 Tela C ABI 状态，缺少运行时自动下载官方包至 `.runtime/` |
+
+---
+
+## 三、推荐模型搭配（基于 `sfumato-ai/tela` 官方清单）
+
+将模型放入 ComfyUI 标准目录即可（无需单独迁移路径）：
+
+| 用途 | 推荐模型（放入 ComfyUI 对应目录） | 适用说明 |
+|---|---|---|
+| **Viggle Remake 人物替换** (`diffusion_models/`) | `viggle-remake-swap-nvfp4.safetensors` *(RTX 50 Blackwell)*<br>`viggle-remake-swap-int4.safetensors` *(RTX 30/40/50 通用)* | 官方推荐人物替换专用权重，搭配 `Swap Pins` 启用 + `euler` + `steps=6` + `cfg=1.0` + `audio=forced`，**不需要**再挂加速 LoRA |
+| **Ref2V 参考生视频 / 换人换景** (`diffusion_models/`) | `minimax-h3-ref2va-nvfp4.safetensors` *(RTX 50)*<br>`minimax-h3-ref2va-int4.safetensors` *(通用)*<br>或社区 `REF2VA` INT8/BF16 微调底模 | 搭配 4 步/6 步加速 LoRA（如 `pika_h3_flex_ref2va_v1_bf16` 或 `minimax_h3_ref2v_turbo_4step`），`video_shift=12.0` |
+| **I2V / T2V 首尾帧与文生** (`diffusion_models/`) | `minimax-h3-fl2va-nvfp4.safetensors` *(RTX 50)*<br>`minimax-h3-fl2va-int4.safetensors` *(通用)* | 搭配 4/8 步 FL2V Turbo LoRA（`video_shift=6.0`）或 25 步底模 + `tea_cache` |
+| **文本/视觉编码器** (`text_encoders/`) | `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` *(RTX 50)*<br>`qwen3vl_32b_minimax_h3_int4.safetensors` *(通用)* | `CLIPLoader` 的 `type` **必须选 `minimax`** |
+| **视频 & 音频 VAE** (`vae/`) | `minimax_h3_video_vae_int8_convrot.safetensors`<br>`minimax_h3_audio_vae_fp32.safetensors` | 两个 `VAELoader` 分别接入 `video_vae` 和 `audio_vae` |
+
+> **注意**：官方 `sfumato-ai/tela` 的预量化权重（`-nvfp4.safetensors` / `-int4.safetensors`）由原生 C++ 引擎直接加载；如果是社区未经 Tela 校准的 `fp8_scaled` 模型或缺少 `adaln_t_table` 的旧版打包权重，Tela C++ 引擎会拒绝加载，建议使用官方发布的 `NVFP4` / `INT4` / `INT8-ConvRot` 或含标准 `adaln_t_table` 的 `Ref2VA`/`FL2VA` 权重。
+
+---
+
+## 四、人物替换（Viggle Remake / Ref2V Swap Pins）用法指南
+
+本插件把人物替换拆成两种互补用法，均已实测验证：
+
+### 方案 A：官方 `Viggle Remake` 专用模式（最稳、免 LoRA、原视频无需打码）
+1. **`UNETLoader`**：选择 `viggle-remake-swap-nvfp4.safetensors`（50系）或 `viggle-remake-swap-int4.safetensors`（通用），**不要接 Ref2V Turbo LoRA**。
+2. **`Tela Pro Director` 或 `Tela Pro Ref2V`**：
+   - `sampler` 选 `euler`，`scheduler` 选 `default`，`cfg` 设 `1.0`（引擎自动注入官方 Remake 6 步 Sigma 日程：`1.0, 0.990476, 0.965243, 0.923077, 0.8, 0.631579, 0.0`）。
+   - 素材上传顺序：**`图片1` 放人物三视图/正面照**，**`参考视频` 放源动作视频**；`声音 (audio_mode)` 选 **`原声 (forced)`** 保留源视频原声。
+   - 打开 **`人物替换 (Pins)` = `启用`**：
+     - 全程靠文本 + 参考图换人：输入框**留空**即可（只启用 `remake=on`）。
+     - 需要用某张参考图锁定输出首帧（或指定帧）：例如 `图片1` 是人物三视图、`图片2` 是你手工修好的第 0 帧定妆照，则在输入框填 **`none,0`**（只用 1 张图锁第 0 帧就填 **`0`**）。
+   - **提示词写法**：在 Remake 模式下 Qwen3-VL 以纯文本引导为主，直接用 2–4 句英文描述替换后的人物外貌、服装、动作表现与现场光线即可，**不要在提示词里出现“去除/打码/替换前的人”等否定词**。
+
+### 方案 B：`Ref2VA` 通用参考换人（适合高分辨率、对口型或自定义背景/台词）
+1. **`UNETLoader` + `LoraLoaderModelOnly`**：加载 `Ref2VA` 底模并串联 4 步 / 6 步加速 LoRA。
+2. 保持 **`人物替换 (Pins)` = `禁用`**，打开 `accel_mode = ref_cache_auto`，`video_shift = 12.0`。
+3. 提示词使用 MiniMax-H3 推荐的 `<Picture 1>`、`<Video 1>`、`<Audio 1>` 标签绑定身份与动作；如果保留原声将 `声音` 设为 **`原声 (forced)`**（此时不要写 `<d>` 台词标签）。
+
+---
+
+## 五、全参数详细说明
+
+### 1. 模型与任务控制
+- **`model` / `clip` / `video_vae` / `audio_vae`**：直连 ComfyUI 官方加载器。
+- **`task_type`**（导演台）：`ref2v`（参考生视频）、`i2v`（图生视频/首尾帧过渡）、`t2v`（纯文生视频）。
+
+### 2. 尺寸、时长与帧率
+- **`width` / `height`**：输出像素宽高，自动对齐到 32 的倍数。竖屏常用 `480×864`（快测）或 `736×1312`（高清），横屏对调即可。
+- **`seconds` / `时长(秒)`**：支持小数（如 `1.5`、`3.2`），内部按当前 `frame_rate` 自动对齐到 MiniMax-H3 的 `17k + 5` 帧网格（`5, 22, 39, 56, 73, 90, 107, 124...`）。
+- **`frame_rate`（帧率）**：支持 `1.0 ~ 120.0` 自定义（默认 `24.0`），控制秒数换算帧数及输出 `fps`；送入引擎的参考视频会自动重采样到 `24 fps` 以满足 H3 几何校验。
 
 ### 3. 采样、调度与加速
-- **`sampler`**：采样算法：`euler`（通用首选）、`lcm`（配合 Pika 等 LCM LoRA）、`pika_6`（Pika 6 步固定日程）、`lightx2v_8`（8 步固定日程）、`res_multistep`（高精度多步）、`piflow`（pi-H3 专用）。
-- **`scheduler`**：噪声调度器：`default` 沿用 Tela/预设默认日程；选 `simple` / `karras` / `exponential` 等则会按 `video_shift` 计算对应 sigma 序列（`pika_6`/`lightx2v_8` 请保持 `default`）。
-- **`sigmas`**（可选插口）：直接接入 `ManualSigmas` 等节点输出的 `SIGMAS`，接入后优先于 `scheduler` 与 `steps`。
-- **`steps` / `cfg` / `seed`**：步数（4 步 LoRA 填 `4`，底模填 `25`）、提示词引导强度（加速 LoRA 填 `1.0`，底模 `4.5~5.0`）、随机种子。
-- **`video_shift` / `audio_shift`**：视频流匹配 Shift（Ref2V 默认 `12.0`，I2V/T2V 默认 `6.0`）与音频 Shift（默认 `3.0`）。
-- **`attention`**：`spark`（稀疏注意力，提速且稳背景，推荐）、`default`（跟随模型默认）、`dense`（全量密集注意力）。
-- **`accel_mode`**：额外加速缓存方案：`ref_cache_auto`（DnA 参考 KV 复用，Ref2V 推荐）、`tea_cache`（多步 TeaCache 跳步，25 步底模推荐）、`tea+ref_cache`（双开）、`taylor` / `reuse`（预测或块复用）、`none`（关闭）。
+- **`sampler`**：`euler`（通用首选 / Remake 专用）、`lcm`（Pika 等 LCM 加速 LoRA）、`pika_6`（Pika 6 步固定日程）、`lightx2v_8`（8 步固定日程）、`res_multistep`（高精度多步）、`piflow`（pi-H3 专用）。
+- **`scheduler`**：`default`（使用 Tela / 预设默认日程）或 `simple`、`normal`、`karras`、`exponential`、`sgm_uniform`、`beta`、`linear_quadratic`、`kl_optimal`（由 ComfyUI `ModelSamplingDiscreteFlow` 按 `video_shift` 计算后转成 Tela `--knots`）。
+- **`sigmas`**（可选插口）：接入外部 `SIGMAS`（如 `ManualSigmas`），优先级高于 `scheduler` 与 `steps`。
+- **`steps` / `cfg` / `seed`**：步数（4 步 LoRA 填 `4`、Remake 填 `6`、无蒸馏底模填 `25–32`）、引导系数（蒸馏加速 LoRA / Remake 填 `1.0`、未蒸馏底模 `4.5–5.0`）、随机种子。
+- **`video_shift` / `audio_shift`**：视频流匹配时间偏移（Ref2V 默认 `12.0`，I2V/T2V 默认 `6.0`）与音频时间偏移（默认 `3.0`）。
+- **`attention`**：`spark`（稀疏注意力，提速且防背景闪烁，推荐）、`default`（交由引擎决定）、`dense`（全量密集注意力）。
+- **`accel_mode`**：`ref_cache_auto`（DnA 参考 KV 复用，Ref2V 推荐）、`tea_cache`（多步 TeaCache 跳步，25 步底模推荐）、`tea+ref_cache`（双开）、`taylor` / `reuse`（预测或块复用）、`none`（关闭）。
 
-### 4. 声音、衔接与人物替换
-- **`audio_mode`（声音）**：`generate`（生成配音/音效；传入单条参考音频时作音色参考）、`forced`（原封不动保留参考视频或单条音频原声）、`none`（静音）。
-- **`continuity` / `continuity_frames`**（导演台多段衔接）：`关闭`（各段独立）；`上一段末帧`（把上段末帧传给下段）；`上一段尾部引导`（截取上段末尾 `continuity_frames` 帧作为下段运动引导，默认 `22` 帧）。
-- **`clear_vram_between_segments`**：每段生成完释放临时显存缓存，建议保持 `true`。
-- **`Swap Pins`（人物替换开关）**：在导演台每段里可单独选 `启用 / 禁用` 并填锁帧索引（如 `0` 或 `none,0`）；若外部接入了 `Tela Pro Swap Pins` 到 `pins_cfg`，则会统一接管所有分段开关。
+### 4. 声音、多段衔接与显存管理
+- **`audio_mode`（声音）**：`generate`（AI 生成配音与环境音，单条音频作音色参考）、`forced`（原封不动保留参考视频或单条音频原声）、`none`（静音）。
+- **`continuity` / `continuity_frames`**：多段衔接方式：`关闭`（独立镜头）；`上一段末帧`（把上段末帧传给下一段）；`上一段尾部引导`（把上段末尾 `continuity_frames` 帧传给下一段作连续运动引导，默认 `22` 帧）。
+- **`clear_vram_between_segments`**：每段生成完毕释放临时显存缓存，防止多段长视频 OOM（推荐 `true`）。
+
+---
+
+## 六、安装方式
+
+```bash
+cd ComfyUI/custom_nodes
+git clone https://github.com/bank010/ComfyUI-Tela-Director-Pro.git
+pip install -r ComfyUI-Tela-Director-Pro/requirements.txt
+```
+
+重启 ComfyUI 后：
+1. 拖出 `Tela Pro Check Runtime (运行时检查)` 运行一次（或直接运行任意生成节点，插件会在联网环境下自动将官方 `sfumato-ai/tela` 对应 CUDA 版本下载到 `.runtime/` 目录）。
+2. 加载目录 [example_workflows/](example_workflows/) 内的工作流模板即可开始测试：
+   - [tela_pro_r2v.json](example_workflows/tela_pro_r2v.json)：单段参考生视频工作流
+   - [tela_pro_director.json](example_workflows/tela_pro_director.json)：多段长视频导演台工作流
+
+---
+
+## 七、致谢与底层声明
+
+- 核心推理引擎与模型规范：[**sfumato-ai/tela**](https://github.com/sfumato-ai/tela)
+- 导演台交互设计参考：[**bank010/ComfyUI-Tela-Director**](https://github.com/bank010/ComfyUI-Tela-Director)
+- 基础视频与人物替换模型：[**MiniMaxAI/MiniMax-H3**](https://huggingface.co/MiniMaxAI/MiniMax-H3) · [**Viggle/Viggle-Remake**](https://huggingface.co/Viggle/Viggle-Remake)
