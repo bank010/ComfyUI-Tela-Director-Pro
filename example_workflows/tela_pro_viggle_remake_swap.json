@@ -56,7 +56,7 @@
    "pos": [340, 340],
    "size": [280, 110],
    "outputs": [{"name": "pins_cfg", "type": "TELA_PRO_PINS", "links": [7]}],
-   "widgets_values": [true, "0", 0.9]
+   "widgets_values": [true, "", 0.9]
   },
   {
    "id": 8,
@@ -82,7 +82,7 @@
    ],
    "widgets_values": [
     480, 864, 3.0, 24.0, "euler", "default", 6, 1.0, 104, "randomize",
-    "The woman from <Picture 1> performs the exact body movement, facial expressions, and framing in natural daylight.",
+    "The young Chinese woman with twintails wearing a white and light blue Lakers 23 basketball jersey from <Picture 1> sits in the chair laughing instead of the man in <Video 1>, matching the exact scene, room, and lighting.",
     12.0, 3.0, "spark", "none", "forced"
    ]
   },

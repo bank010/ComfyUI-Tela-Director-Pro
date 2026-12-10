@@ -72,8 +72,8 @@ class TelaProSwapPins:
                     "tooltip": "总开关：True=开启人物替换（remake=on + pins）；False=禁用人物替换（按普通 Ref2V 参考生视频执行）。",
                 }),
                 "pins": ("STRING", {
-                    "default": "none,0",
-                    "tooltip": "将参考图锁定到指定输出帧号（如 '0' 锁第0帧，'none,0' 表示第1张图不锁、第2张图锁第0帧；留空则仅开启 remake 人物替换不锁像素帧）。",
+                    "default": "",
+                    "tooltip": "可选锁帧索引（纯人物替换请留空！）。仅当你额外传了已经融合好背景的定妆关键帧图时才填：如 '0' 锁第0帧，或 'none,0' 表示第1张人物图不锁、第2张定妆照锁第0帧。",
                 }),
                 "keyframe_until": ("FLOAT", {
                     "default": 0.9,
