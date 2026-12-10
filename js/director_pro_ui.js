@@ -432,488 +432,515 @@ function makeSlot(label, value, kind, t, onChange) {
     return slot;
 }
 
+function attachDirectorUI(node) {
+    if (!node || node._telaProDomWidget) return;
+    ensureStyles();
+
+    const timelineWidget = (node.widgets || []).find((w) => w.name === "timeline_data");
+    const taskWidget = (node.widgets || []).find((w) => w.name === "task_type");
+    const fpsWidget = (node.widgets || []).find((w) => w.name === "frame_rate");
+    if (!timelineWidget) return;
+    hideTimelineWidget(timelineWidget);
+    hideTimelineWidget(fpsWidget);
+
+    const container = document.createElement("div");
+    container.className = "tp-wrap";
+
+    let state = parseState(timelineWidget.value);
+    let selectedIdx = 0;
+
+    const getFps = () => Math.max(1, Number(state.frameRate ?? fpsWidget?.value ?? 24) || 24);
+    const getMode = () => {
+        const v = String(taskWidget?.value || "").toLowerCase();
+        if (v.includes("t2v")) return "t2v";
+        if (v.includes("i2v")) return "i2v";
+        return "ref2v";
+    };
+    const syncToWidget = () => {
+        const fpsVal = getFps();
+        state.frameRate = fpsVal;
+        if (fpsWidget) fpsWidget.value = fpsVal;
+        timelineWidget.value = JSON.stringify(state);
+        node.setDirtyCanvas?.(true, true);
+    };
+    const isShotGroupsConnected = () => Boolean((node.inputs || []).find((i) => i.name === "shot_groups")?.link != null);
+    const isPinsConnected = () => Boolean((node.inputs || []).find((i) => i.name === "pins_cfg")?.link != null);
+
+    let domWidget = null;
+    const measureAndFit = () => {
+        let exactH = 22;
+        const kids = [...container.children];
+        for (const el of kids) exactH += el.offsetHeight;
+        if (kids.length > 1) exactH += (kids.length - 1) * 8;
+        const contentH = Math.max(300, exactH);
+        container.style.setProperty("--comfy-widget-min-height", `${contentH}px`);
+        container.style.minHeight = `${contentH}px`;
+        container.style.height = "auto";
+        if (domWidget) {
+            domWidget.computeLayoutSize = () => ({ minHeight: contentH, maxHeight: contentH, minWidth: 0 });
+            if (domWidget.options) {
+                domWidget.options.getMinHeight = () => contentH;
+                domWidget.options.getMaxHeight = () => contentH;
+            }
+        }
+        if (node.computeSize) {
+            node.setSize?.([Math.max(node.size?.[0] || 800, 800), node.computeSize()[1]]);
+            node.setDirtyCanvas?.(true, true);
+        }
+    };
+
+    const renderUI = () => {
+        hideTimelineWidget(timelineWidget);
+        hideTimelineWidget(fpsWidget);
+        if (selectedIdx >= state.segments.length) selectedIdx = Math.max(0, state.segments.length - 1);
+        const t = I18N[state.lang === "en" ? "en" : "zh"];
+        const wired = isShotGroupsConnected();
+        const mode = getMode();
+        container.classList.toggle("wired-disabled", wired);
+        container.innerHTML = "";
+
+        if (wired) {
+            const banner = document.createElement("div");
+            banner.className = "tp-banner";
+            banner.textContent = t.wiredBanner;
+            container.appendChild(banner);
+        }
+
+        // 1. Toolbar (Add / Delete / Summary + EN/ZH toggle)
+        const toolbar = document.createElement("div");
+        toolbar.className = "tp-toolbar";
+        const leftBar = document.createElement("div");
+        leftBar.className = "tp-toolbar-left";
+
+        const addBtn = document.createElement("button");
+        addBtn.type = "button";
+        addBtn.className = "tp-btn primary";
+        addBtn.textContent = t.addSeg;
+        addBtn.onclick = () => {
+            state.segments.push(defaultSegment());
+            selectedIdx = state.segments.length - 1;
+            syncToWidget();
+            renderUI();
+        };
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "tp-btn danger";
+        delBtn.textContent = t.delSeg;
+        delBtn.disabled = state.segments.length <= 1;
+        delBtn.onclick = () => {
+            if (state.segments.length <= 1) return;
+            state.segments.splice(selectedIdx, 1);
+            selectedIdx = Math.max(0, selectedIdx - 1);
+            syncToWidget();
+            renderUI();
+        };
+
+        const fps = getFps();
+        const enabledSegs = state.segments.filter((s) => s.enabled !== false);
+        const totalSec = enabledSegs.reduce((acc, s) => acc + Math.max(0.1, Number(s.seconds ?? 3.0)), 0);
+        const totalFrames = enabledSegs.reduce((acc, s) => acc + calcFramesFromSeconds(s.seconds ?? 3.0, fps), 0);
+        const modeLabel = mode === "t2v" ? t.modeT2V : (mode === "i2v" ? t.modeI2V : t.modeRef2V);
+        const badge = document.createElement("span");
+        badge.className = "tp-badge";
+        badge.textContent = `${modeLabel} · ${enabledSegs.length}/${state.segments.length} · ${totalSec.toFixed(1)}s · ${fps}fps`;
+        leftBar.append(addBtn, delBtn, badge);
+
+        const rightBar = document.createElement("div");
+        rightBar.className = "tp-toolbar-right";
+
+        const fpsLbl = document.createElement("label");
+        fpsLbl.style.cssText = "display:flex;align-items:center;gap:4px;font-size:11px;color:#b7c0d0;";
+        fpsLbl.textContent = t.fpsLbl + ":";
+        fpsLbl.title = state.lang === "en"
+            ? "Output frame rate (FPS). Controls segment seconds-to-frames math and SaveVideo fps."
+            : "输出帧率 (FPS)：决定下方每段秒数换算帧数以及导出视频帧率（默认 24）。";
+        const fpsInp = document.createElement("input");
+        fpsInp.type = "number";
+        fpsInp.step = "0.5";
+        fpsInp.min = "1";
+        fpsInp.max = "120";
+        fpsInp.className = "tp-input";
+        fpsInp.style.width = "54px";
+        fpsInp.value = String(fps);
+        fpsInp.onchange = () => {
+            const v = parseFloat(fpsInp.value);
+            state.frameRate = Number.isFinite(v) && v >= 1 ? Math.min(120, Math.round(v * 10) / 10) : 24;
+            syncToWidget();
+            renderUI();
+        };
+        fpsLbl.appendChild(fpsInp);
+
+        const langBtn = document.createElement("button");
+        langBtn.type = "button";
+        langBtn.className = "tp-btn";
+        langBtn.textContent = t.langBtn;
+        langBtn.onclick = () => {
+            state.lang = state.lang === "en" ? "zh" : "en";
+            syncToWidget();
+            renderUI();
+        };
+        rightBar.append(fpsLbl, langBtn);
+        toolbar.append(leftBar, rightBar);
+        container.appendChild(toolbar);
+
+        // 2. Visual Timeline Bar
+        const bar = document.createElement("div");
+        bar.className = "tp-timeline-bar";
+        const ruler = document.createElement("div");
+        ruler.className = "tp-ruler";
+        const rulerMax = Math.max(0.5, totalSec);
+        ruler.innerHTML = `<span>0s</span><span>${(rulerMax * 0.25).toFixed(1)}s</span><span>${(rulerMax * 0.5).toFixed(1)}s</span><span>${(rulerMax * 0.75).toFixed(1)}s</span><span>${rulerMax.toFixed(1)}s</span>`;
+
+        const track = document.createElement("div");
+        track.className = "tp-track";
+        state.segments.forEach((seg, idx) => {
+            const sec = Math.max(0.1, Number(seg.seconds ?? 3.0));
+            const blk = document.createElement("div");
+            blk.className = "tp-seg-block" + (idx === selectedIdx ? " selected" : "");
+            blk.style.flex = String(Math.max(10, Math.round(sec * 10)));
+            blk.style.background = seg.enabled === false ? "#272b33" : SEG_COLORS[idx % SEG_COLORS.length];
+            blk.style.opacity = seg.enabled === false ? "0.45" : "1";
+            blk.onclick = () => { selectedIdx = idx; renderUI(); };
+
+            const top = document.createElement("div");
+            top.className = "tp-seg-block-top";
+            top.textContent = `#${idx + 1} · ${sec.toFixed(1)}s`;
+            const sub = document.createElement("div");
+            sub.className = "tp-seg-block-sub";
+            if (mode === "t2v") {
+                sub.textContent = seg.prompt ? seg.prompt.slice(0, 24) : "T2V";
+            } else if (mode === "i2v") {
+                sub.textContent = `${seg.firstFrame ? "FF" : "T2V"}${seg.lastFrame ? "+LF" : ""}`;
+            } else {
+                const np = (seg.refs || []).filter(Boolean).length;
+                const nv = (seg.refVideos || []).filter(Boolean).length;
+                const na = (seg.refAudios || []).filter(Boolean).length;
+                sub.textContent = `P${np} V${nv} A${na}${seg.swapEnabled ? " [Pins]" : ""}`;
+            }
+            blk.append(top, sub);
+            track.appendChild(blk);
+        });
+        bar.append(ruler, track);
+        container.appendChild(bar);
+
+        // 3. Common Shared Params (shown in ref2v mode)
+        if (mode === "ref2v") {
+            const common = state.global;
+            const cBox = document.createElement("div");
+            cBox.className = "tp-common-box";
+            const cHead = document.createElement("div");
+            cHead.className = "tp-common-head";
+            const cTitle = document.createElement("span");
+            cTitle.className = "tp-common-title";
+            cTitle.textContent = common.commonEnabled ? t.commonOn : t.commonOff;
+
+            const cToggle = document.createElement("button");
+            cToggle.type = "button";
+            cToggle.className = "tp-btn" + (common.commonEnabled ? " primary" : "");
+            cToggle.textContent = common.commonEnabled ? t.disableCommon : t.enableCommon;
+            cToggle.onclick = () => { common.commonEnabled = !common.commonEnabled; syncToWidget(); renderUI(); };
+            cHead.append(cTitle, cToggle);
+            cBox.appendChild(cHead);
+
+            if (common.commonEnabled) {
+                const cGrid = document.createElement("div");
+                cGrid.className = "tp-grid-2";
+                const cSlots = document.createElement("div");
+                cSlots.className = "tp-media-sec";
+                cSlots.innerHTML = `<div class="tp-media-sec-title"><span>${t.commonMedia}</span></div>`;
+                const cRow = document.createElement("div");
+                cRow.className = "tp-slots";
+                common.refs = common.refs || [];
+                common.refVideos = common.refVideos || [];
+                common.refAudios = common.refAudios || [];
+                cRow.appendChild(makeSlot(t.commonPic, common.refs[0] || "", "image", t, (v) => { common.refs = v ? [v] : []; syncToWidget(); renderUI(); }));
+                cRow.appendChild(makeSlot(t.commonVid, common.refVideos[0] || "", "video", t, (v) => { common.refVideos = v ? [v] : []; syncToWidget(); renderUI(); }));
+                cRow.appendChild(makeSlot(t.commonAud, common.refAudios[0] || "", "audio", t, (v) => { common.refAudios = v ? [v] : []; syncToWidget(); renderUI(); }));
+                cSlots.appendChild(cRow);
+
+                const cPrompt = document.createElement("textarea");
+                cPrompt.className = "tp-textarea";
+                cPrompt.style.minHeight = "78px";
+                cPrompt.placeholder = t.commonPromptPh;
+                cPrompt.value = common.prompt || "";
+                cPrompt.oninput = () => { common.prompt = cPrompt.value; syncToWidget(); };
+                cGrid.append(cSlots, cPrompt);
+                cBox.appendChild(cGrid);
+            }
+            container.appendChild(cBox);
+        }
+
+        // 4. Active Segment Card
+        const seg = state.segments[selectedIdx];
+        const card = document.createElement("div");
+        card.className = "tp-card";
+        const head = document.createElement("div");
+        head.className = "tp-card-head";
+        const hLeft = document.createElement("div");
+        hLeft.className = "tp-row";
+
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.checked = seg.enabled !== false;
+        chk.onchange = () => { seg.enabled = chk.checked; syncToWidget(); renderUI(); };
+
+        const hLbl = document.createElement("strong");
+        hLbl.style.color = "#8ee0b2";
+        hLbl.textContent = t.segTitle(selectedIdx + 1);
+
+        const secLbl = document.createElement("label");
+        secLbl.textContent = t.durLbl + ":";
+        secLbl.title = state.lang === "en"
+            ? "Segment duration in seconds (supports decimals). Snapped to nearest 17n+5 frames."
+            : "本段时长（秒，支持小数如 1.5）；右侧灰字显示自动对齐到 17n+5 网格后的实际帧数。";
+        const secInp = document.createElement("input");
+        secInp.type = "number";
+        secInp.step = "0.1";
+        secInp.min = "0.2";
+        secInp.max = "600";
+        secInp.className = "tp-input";
+        secInp.style.width = "64px";
+        secInp.value = String(seg.seconds ?? 3.0);
+        secInp.onchange = () => {
+            const v = parseFloat(secInp.value);
+            seg.seconds = Number.isFinite(v) && v >= 0.2 ? Math.round(v * 100) / 100 : 3.0;
+            syncToWidget();
+            renderUI();
+        };
+        secLbl.appendChild(secInp);
+
+        const fHint = document.createElement("span");
+        fHint.style.cssText = "font-size:11px;color:#8c96a8;";
+        fHint.textContent = t.framesBadge(calcFramesFromSeconds(seg.seconds ?? 3.0, fps));
+
+        const audLbl = document.createElement("label");
+        audLbl.textContent = t.audioLbl + ":";
+        audLbl.title = state.lang === "en"
+            ? "generate: synthesize audio; forced: keep reference video/audio soundtrack verbatim; none: mute."
+            : "声音模式：生成=AI生成配音/音效；原声=保留参考视频或单条音频的原声；静音=不出声音。";
+        const audSel = document.createElement("select");
+        audSel.className = "tp-select";
+        for (const [val, txt] of [["generate", t.audioGen], ["forced", t.audioForced], ["none", t.audioNone]]) {
+            const o = document.createElement("option");
+            o.value = val;
+            o.textContent = txt;
+            if ((seg.audioMode || "generate") === val) o.selected = true;
+            audSel.appendChild(o);
+        }
+        audSel.onchange = () => {
+            seg.audioMode = audSel.value;
+            syncToWidget();
+            renderUI();
+        };
+        audLbl.appendChild(audSel);
+
+        hLeft.append(chk, hLbl, secLbl, fHint, audLbl);
+
+        if (mode === "ref2v") {
+            if (isPinsConnected()) {
+                const extBadge = document.createElement("span");
+                extBadge.style.cssText = "font-size:11px;color:#f4d37c;background:#2b2314;border:1px solid #6b5626;border-radius:4px;padding:2px 6px;";
+                extBadge.textContent = t.swapControlledExt;
+                hLeft.appendChild(extBadge);
+            } else {
+                const swapLbl = document.createElement("label");
+                swapLbl.textContent = t.swapPinsLbl + ":";
+                swapLbl.title = state.lang === "en"
+                    ? "Enable character swap (remake=on + optional pins frame index like '0' or 'none,0')."
+                    : "启用=开启人物替换模式(remake/pins)；禁用=普通参考生视频。右边输入框填锁帧索引（如 0 或 none,0，留空亦可）。";
+                const swapSel = document.createElement("select");
+                swapSel.className = "tp-select";
+                for (const [val, txt] of [["off", t.swapOff], ["on", t.swapOn]]) {
+                    const o = document.createElement("option");
+                    o.value = val;
+                    o.textContent = txt;
+                    if ((seg.swapEnabled ? "on" : "off") === val) o.selected = true;
+                    swapSel.appendChild(o);
+                }
+                swapSel.onchange = () => {
+                    seg.swapEnabled = swapSel.value === "on";
+                    syncToWidget();
+                    renderUI();
+                };
+                swapLbl.appendChild(swapSel);
+                hLeft.appendChild(swapLbl);
+
+                if (seg.swapEnabled) {
+                    const pinInp = document.createElement("input");
+                    pinInp.type = "text";
+                    pinInp.className = "tp-input";
+                    pinInp.style.width = "88px";
+                    pinInp.placeholder = t.pinsPh;
+                    pinInp.value = seg.pins || "";
+                    pinInp.onchange = () => { seg.pins = pinInp.value.trim(); syncToWidget(); };
+                    hLeft.appendChild(pinInp);
+                }
+            }
+        }
+
+        head.appendChild(hLeft);
+        card.appendChild(head);
+
+        const ta = document.createElement("textarea");
+        ta.className = "tp-textarea";
+        ta.placeholder = t.promptPh;
+        ta.value = seg.prompt || "";
+        ta.oninput = () => { seg.prompt = ta.value; syncToWidget(); };
+
+        if (mode === "t2v") {
+            const t2vSec = document.createElement("div");
+            t2vSec.className = "tp-media-sec";
+            t2vSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.promptTitle}</span><span>${t.promptHintT2V}</span></div>`;
+            ta.style.minHeight = "110px";
+            t2vSec.appendChild(ta);
+            const hint = document.createElement("div");
+            hint.style.cssText = "font-size:11px;color:#8c96a8;";
+            hint.textContent = t.t2vHint;
+            t2vSec.appendChild(hint);
+            card.appendChild(t2vSec);
+        } else {
+            const body = document.createElement("div");
+            body.className = "tp-grid-2";
+            const leftCol = document.createElement("div");
+            leftCol.style.cssText = "display:flex;flex-direction:column;gap:6px;";
+
+            if (mode === "i2v") {
+                const kfSec = document.createElement("div");
+                kfSec.className = "tp-media-sec";
+                kfSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.kfTitle}</span></div>`;
+                const kfGrid = document.createElement("div");
+                kfGrid.className = "tp-slots-2";
+                kfGrid.appendChild(makeSlot(t.firstFrame, seg.firstFrame || "", "image", t, (v) => { seg.firstFrame = v; syncToWidget(); renderUI(); }));
+                kfGrid.appendChild(makeSlot(t.lastFrame, seg.lastFrame || "", "image", t, (v) => { seg.lastFrame = v; syncToWidget(); renderUI(); }));
+                kfSec.appendChild(kfGrid);
+                leftCol.appendChild(kfSec);
+            } else {
+                seg.refs = seg.refs || [];
+                const imgSec = document.createElement("div");
+                imgSec.className = "tp-media-sec";
+                imgSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.refPics}</span><span>${seg.refs.filter(Boolean).length}/3</span></div>`;
+                const imgGrid = document.createElement("div");
+                imgGrid.className = "tp-slots";
+                for (let i = 0; i < 3; i++) {
+                    imgGrid.appendChild(makeSlot(t.picSlot(i + 1), seg.refs[i] || "", "image", t, (v) => {
+                        seg.refs[i] = v;
+                        seg.refs = seg.refs.filter(Boolean);
+                        syncToWidget();
+                        renderUI();
+                    }));
+                }
+                imgSec.appendChild(imgGrid);
+
+                seg.refVideos = seg.refVideos || [];
+                seg.refAudios = seg.refAudios || [];
+                const avSec = document.createElement("div");
+                avSec.className = "tp-media-sec";
+                avSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.refAv}</span></div>`;
+                const avGrid = document.createElement("div");
+                avGrid.className = "tp-slots-2";
+                avGrid.appendChild(makeSlot(t.vidSlot, seg.refVideos[0] || "", "video", t, (v) => { seg.refVideos = v ? [v] : []; syncToWidget(); renderUI(); }));
+                avGrid.appendChild(makeSlot(t.audSlot, seg.refAudios[0] || "", "audio", t, (v) => { seg.refAudios = v ? [v] : []; syncToWidget(); renderUI(); }));
+                avSec.appendChild(avGrid);
+                leftCol.append(imgSec, avSec);
+            }
+
+            const rightCol = document.createElement("div");
+            rightCol.className = "tp-media-sec";
+            const pTitle = document.createElement("div");
+            pTitle.className = "tp-media-sec-title";
+            pTitle.innerHTML = `<span>${t.promptTitle}</span><span>${mode === "i2v" ? t.promptHintI2V : t.promptHintR2V}</span>`;
+            rightCol.append(pTitle, ta);
+            body.append(leftCol, rightCol);
+            card.appendChild(body);
+        }
+
+        container.appendChild(card);
+
+        const statusBar = document.createElement("div");
+        statusBar.className = "tp-status-bar";
+        statusBar.innerHTML = `<span>${t.statusReady(enabledSegs.length, totalSec, totalFrames, fps)}</span><span>Tela C ABI v5</span>`;
+        container.appendChild(statusBar);
+
+        requestAnimationFrame(measureAndFit);
+    };
+
+    if (taskWidget && !taskWidget._telaProHooked) {
+        taskWidget._telaProHooked = true;
+        const origCb = taskWidget.callback;
+        taskWidget.callback = function () {
+            const out = origCb ? origCb.apply(this, arguments) : undefined;
+            renderUI();
+            return out;
+        };
+    }
+    if (fpsWidget && !fpsWidget._telaProHooked) {
+        fpsWidget._telaProHooked = true;
+        const origFpsCb = fpsWidget.callback;
+        fpsWidget.callback = function () {
+            const out = origFpsCb ? origFpsCb.apply(this, arguments) : undefined;
+            syncToWidget();
+            renderUI();
+            return out;
+        };
+    }
+
+    domWidget = node.addDOMWidget("tela_pro_director_ui", "div", container, {
+        serialize: false,
+        hideOnZoom: false,
+        getMinHeight: () => 450,
+        getMaxHeight: () => 450,
+    });
+    delete domWidget.computeSize;
+    node._telaProDomWidget = domWidget;
+    node._telaProReload = () => {
+        state = parseState(timelineWidget.value);
+        renderUI();
+    };
+    node._telaProRender = renderUI;
+
+    syncToWidget();
+    renderUI();
+    setTimeout(measureAndFit, 120);
+}
+
 app.registerExtension({
     name: "TelaDirectorPro.UI",
+    async loadedGraphNode(node) {
+        if (node?.comfyClass === "TelaProDirector" || node?.type === "TelaProDirector") {
+            attachDirectorUI(node);
+            node._telaProReload?.();
+        }
+    },
+    async nodeCreated(node) {
+        if (node?.comfyClass === "TelaProDirector" || node?.type === "TelaProDirector") {
+            attachDirectorUI(node);
+        }
+    },
     async beforeRegisterNodeDef(nodeType, nodeData) {
         if (nodeData.name !== "TelaProDirector") return;
 
         const onNodeCreated = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
             const r = onNodeCreated ? onNodeCreated.apply(this, arguments) : undefined;
-            ensureStyles();
-
-            const timelineWidget = (this.widgets || []).find((w) => w.name === "timeline_data");
-            const taskWidget = (this.widgets || []).find((w) => w.name === "task_type");
-            const fpsWidget = (this.widgets || []).find((w) => w.name === "frame_rate");
-            if (!timelineWidget) return r;
-            hideTimelineWidget(timelineWidget);
-            hideTimelineWidget(fpsWidget);
-
-            const container = document.createElement("div");
-            container.className = "tp-wrap";
-
-            let state = parseState(timelineWidget.value);
-            let selectedIdx = 0;
-
-            const getFps = () => Math.max(1, Number(state.frameRate ?? fpsWidget?.value ?? 24) || 24);
-            const getMode = () => {
-                const v = String(taskWidget?.value || "").toLowerCase();
-                if (v.includes("t2v")) return "t2v";
-                if (v.includes("i2v")) return "i2v";
-                return "ref2v";
-            };
-            const syncToWidget = () => {
-                const fpsVal = getFps();
-                state.frameRate = fpsVal;
-                if (fpsWidget) fpsWidget.value = fpsVal;
-                timelineWidget.value = JSON.stringify(state);
-                this.setDirtyCanvas?.(true, true);
-            };
-            const isShotGroupsConnected = () => Boolean((this.inputs || []).find((i) => i.name === "shot_groups")?.link != null);
-            const isPinsConnected = () => Boolean((this.inputs || []).find((i) => i.name === "pins_cfg")?.link != null);
-
-            const measureAndFit = () => {
-                let exactH = 22;
-                const kids = [...container.children];
-                for (const el of kids) exactH += el.offsetHeight;
-                if (kids.length > 1) exactH += (kids.length - 1) * 8;
-                const contentH = Math.max(300, exactH);
-                container.style.setProperty("--comfy-widget-min-height", `${contentH}px`);
-                container.style.minHeight = `${contentH}px`;
-                container.style.height = "auto";
-                if (domWidget) {
-                    domWidget.computeLayoutSize = () => ({ minHeight: contentH, maxHeight: contentH, minWidth: 0 });
-                    if (domWidget.options) {
-                        domWidget.options.getMinHeight = () => contentH;
-                        domWidget.options.getMaxHeight = () => contentH;
-                    }
-                }
-                if (this.computeSize) {
-                    this.setSize?.([Math.max(this.size?.[0] || 800, 800), this.computeSize()[1]]);
-                    this.setDirtyCanvas?.(true, true);
-                }
-            };
-
-            const renderUI = () => {
-                if (selectedIdx >= state.segments.length) selectedIdx = Math.max(0, state.segments.length - 1);
-                const t = I18N[state.lang === "en" ? "en" : "zh"];
-                const wired = isShotGroupsConnected();
-                const mode = getMode();
-                container.classList.toggle("wired-disabled", wired);
-                container.innerHTML = "";
-
-                if (wired) {
-                    const banner = document.createElement("div");
-                    banner.className = "tp-banner";
-                    banner.textContent = t.wiredBanner;
-                    container.appendChild(banner);
-                }
-
-                // 1. Toolbar (Add / Delete / Summary + EN/ZH toggle)
-                const toolbar = document.createElement("div");
-                toolbar.className = "tp-toolbar";
-                const leftBar = document.createElement("div");
-                leftBar.className = "tp-toolbar-left";
-
-                const addBtn = document.createElement("button");
-                addBtn.type = "button";
-                addBtn.className = "tp-btn primary";
-                addBtn.textContent = t.addSeg;
-                addBtn.onclick = () => {
-                    state.segments.push(defaultSegment());
-                    selectedIdx = state.segments.length - 1;
-                    syncToWidget();
-                    renderUI();
-                };
-
-                const delBtn = document.createElement("button");
-                delBtn.type = "button";
-                delBtn.className = "tp-btn danger";
-                delBtn.textContent = t.delSeg;
-                delBtn.disabled = state.segments.length <= 1;
-                delBtn.onclick = () => {
-                    if (state.segments.length <= 1) return;
-                    state.segments.splice(selectedIdx, 1);
-                    selectedIdx = Math.max(0, selectedIdx - 1);
-                    syncToWidget();
-                    renderUI();
-                };
-
-                const fps = getFps();
-                const enabledSegs = state.segments.filter((s) => s.enabled !== false);
-                const totalSec = enabledSegs.reduce((acc, s) => acc + Math.max(0.1, Number(s.seconds ?? 3.0)), 0);
-                const totalFrames = enabledSegs.reduce((acc, s) => acc + calcFramesFromSeconds(s.seconds ?? 3.0, fps), 0);
-                const modeLabel = mode === "t2v" ? t.modeT2V : (mode === "i2v" ? t.modeI2V : t.modeRef2V);
-                const badge = document.createElement("span");
-                badge.className = "tp-badge";
-                badge.textContent = `${modeLabel} · ${enabledSegs.length}/${state.segments.length} · ${totalSec.toFixed(1)}s · ${fps}fps`;
-                leftBar.append(addBtn, delBtn, badge);
-
-                const rightBar = document.createElement("div");
-                rightBar.className = "tp-toolbar-right";
-
-                const fpsLbl = document.createElement("label");
-                fpsLbl.style.cssText = "display:flex;align-items:center;gap:4px;font-size:11px;color:#b7c0d0;";
-                fpsLbl.textContent = t.fpsLbl + ":";
-                fpsLbl.title = state.lang === "en"
-                    ? "Output frame rate (FPS). Controls segment seconds-to-frames math and SaveVideo fps."
-                    : "输出帧率 (FPS)：决定下方每段秒数换算帧数以及导出视频帧率（默认 24）。";
-                const fpsInp = document.createElement("input");
-                fpsInp.type = "number";
-                fpsInp.step = "0.5";
-                fpsInp.min = "1";
-                fpsInp.max = "120";
-                fpsInp.className = "tp-input";
-                fpsInp.style.width = "54px";
-                fpsInp.value = String(fps);
-                fpsInp.onchange = () => {
-                    const v = parseFloat(fpsInp.value);
-                    state.frameRate = Number.isFinite(v) && v >= 1 ? Math.min(120, Math.round(v * 10) / 10) : 24;
-                    syncToWidget();
-                    renderUI();
-                };
-                fpsLbl.appendChild(fpsInp);
-
-                const langBtn = document.createElement("button");
-                langBtn.type = "button";
-                langBtn.className = "tp-btn";
-                langBtn.textContent = t.langBtn;
-                langBtn.onclick = () => {
-                    state.lang = state.lang === "en" ? "zh" : "en";
-                    syncToWidget();
-                    renderUI();
-                };
-                rightBar.append(fpsLbl, langBtn);
-                toolbar.append(leftBar, rightBar);
-                container.appendChild(toolbar);
-
-                // 2. Visual Timeline Bar
-                const bar = document.createElement("div");
-                bar.className = "tp-timeline-bar";
-                const ruler = document.createElement("div");
-                ruler.className = "tp-ruler";
-                const rulerMax = Math.max(0.5, totalSec);
-                ruler.innerHTML = `<span>0s</span><span>${(rulerMax * 0.25).toFixed(1)}s</span><span>${(rulerMax * 0.5).toFixed(1)}s</span><span>${(rulerMax * 0.75).toFixed(1)}s</span><span>${rulerMax.toFixed(1)}s</span>`;
-
-                const track = document.createElement("div");
-                track.className = "tp-track";
-                state.segments.forEach((seg, idx) => {
-                    const sec = Math.max(0.1, Number(seg.seconds ?? 3.0));
-                    const blk = document.createElement("div");
-                    blk.className = "tp-seg-block" + (idx === selectedIdx ? " selected" : "");
-                    blk.style.flex = String(Math.max(10, Math.round(sec * 10)));
-                    blk.style.background = seg.enabled === false ? "#272b33" : SEG_COLORS[idx % SEG_COLORS.length];
-                    blk.style.opacity = seg.enabled === false ? "0.45" : "1";
-                    blk.onclick = () => { selectedIdx = idx; renderUI(); };
-
-                    const top = document.createElement("div");
-                    top.className = "tp-seg-block-top";
-                    top.textContent = `#${idx + 1} · ${sec.toFixed(1)}s`;
-                    const sub = document.createElement("div");
-                    sub.className = "tp-seg-block-sub";
-                    if (mode === "t2v") {
-                        sub.textContent = seg.prompt ? seg.prompt.slice(0, 24) : "T2V";
-                    } else if (mode === "i2v") {
-                        sub.textContent = `${seg.firstFrame ? "FF" : "T2V"}${seg.lastFrame ? "+LF" : ""}`;
-                    } else {
-                        const np = (seg.refs || []).filter(Boolean).length;
-                        const nv = (seg.refVideos || []).filter(Boolean).length;
-                        const na = (seg.refAudios || []).filter(Boolean).length;
-                        sub.textContent = `P${np} V${nv} A${na}${seg.swapEnabled ? " [Pins]" : ""}`;
-                    }
-                    blk.append(top, sub);
-                    track.appendChild(blk);
-                });
-                bar.append(ruler, track);
-                container.appendChild(bar);
-
-                // 3. Common Shared Params (shown in ref2v mode)
-                if (mode === "ref2v") {
-                    const common = state.global;
-                    const cBox = document.createElement("div");
-                    cBox.className = "tp-common-box";
-                    const cHead = document.createElement("div");
-                    cHead.className = "tp-common-head";
-                    const cTitle = document.createElement("span");
-                    cTitle.className = "tp-common-title";
-                    cTitle.textContent = common.commonEnabled ? t.commonOn : t.commonOff;
-
-                    const cToggle = document.createElement("button");
-                    cToggle.type = "button";
-                    cToggle.className = "tp-btn" + (common.commonEnabled ? " primary" : "");
-                    cToggle.textContent = common.commonEnabled ? t.disableCommon : t.enableCommon;
-                    cToggle.onclick = () => { common.commonEnabled = !common.commonEnabled; syncToWidget(); renderUI(); };
-                    cHead.append(cTitle, cToggle);
-                    cBox.appendChild(cHead);
-
-                    if (common.commonEnabled) {
-                        const cGrid = document.createElement("div");
-                        cGrid.className = "tp-grid-2";
-                        const cSlots = document.createElement("div");
-                        cSlots.className = "tp-media-sec";
-                        cSlots.innerHTML = `<div class="tp-media-sec-title"><span>${t.commonMedia}</span></div>`;
-                        const cRow = document.createElement("div");
-                        cRow.className = "tp-slots";
-                        common.refs = common.refs || [];
-                        common.refVideos = common.refVideos || [];
-                        common.refAudios = common.refAudios || [];
-                        cRow.appendChild(makeSlot(t.commonPic, common.refs[0] || "", "image", t, (v) => { common.refs = v ? [v] : []; syncToWidget(); renderUI(); }));
-                        cRow.appendChild(makeSlot(t.commonVid, common.refVideos[0] || "", "video", t, (v) => { common.refVideos = v ? [v] : []; syncToWidget(); renderUI(); }));
-                        cRow.appendChild(makeSlot(t.commonAud, common.refAudios[0] || "", "audio", t, (v) => { common.refAudios = v ? [v] : []; syncToWidget(); renderUI(); }));
-                        cSlots.appendChild(cRow);
-
-                        const cPrompt = document.createElement("textarea");
-                        cPrompt.className = "tp-textarea";
-                        cPrompt.style.minHeight = "78px";
-                        cPrompt.placeholder = t.commonPromptPh;
-                        cPrompt.value = common.prompt || "";
-                        cPrompt.oninput = () => { common.prompt = cPrompt.value; syncToWidget(); };
-                        cGrid.append(cSlots, cPrompt);
-                        cBox.appendChild(cGrid);
-                    }
-                    container.appendChild(cBox);
-                }
-
-                // 4. Active Segment Card
-                const seg = state.segments[selectedIdx];
-                const card = document.createElement("div");
-                card.className = "tp-card";
-                const head = document.createElement("div");
-                head.className = "tp-card-head";
-                const hLeft = document.createElement("div");
-                hLeft.className = "tp-row";
-
-                const chk = document.createElement("input");
-                chk.type = "checkbox";
-                chk.checked = seg.enabled !== false;
-                chk.onchange = () => { seg.enabled = chk.checked; syncToWidget(); renderUI(); };
-
-                const hLbl = document.createElement("strong");
-                hLbl.style.color = "#8ee0b2";
-                hLbl.textContent = t.segTitle(selectedIdx + 1);
-
-                const secLbl = document.createElement("label");
-                secLbl.textContent = t.durLbl + ":";
-                secLbl.title = state.lang === "en"
-                    ? "Segment duration in seconds (supports decimals). Snapped to nearest 17n+5 frames."
-                    : "本段时长（秒，支持小数如 1.5）；右侧灰字显示自动对齐到 17n+5 网格后的实际帧数。";
-                const secInp = document.createElement("input");
-                secInp.type = "number";
-                secInp.step = "0.1";
-                secInp.min = "0.2";
-                secInp.max = "600";
-                secInp.className = "tp-input";
-                secInp.style.width = "64px";
-                secInp.value = String(seg.seconds ?? 3.0);
-                secInp.onchange = () => {
-                    const v = parseFloat(secInp.value);
-                    seg.seconds = Number.isFinite(v) && v >= 0.2 ? Math.round(v * 100) / 100 : 3.0;
-                    syncToWidget();
-                    renderUI();
-                };
-                secLbl.appendChild(secInp);
-
-                const fHint = document.createElement("span");
-                fHint.style.cssText = "font-size:11px;color:#8c96a8;";
-                fHint.textContent = t.framesBadge(calcFramesFromSeconds(seg.seconds ?? 3.0, fps));
-
-                const audLbl = document.createElement("label");
-                audLbl.textContent = t.audioLbl + ":";
-                audLbl.title = state.lang === "en"
-                    ? "generate: synthesize audio; forced: keep reference video/audio soundtrack verbatim; none: mute."
-                    : "声音模式：生成=AI生成配音/音效；原声=保留参考视频或单条音频的原声；静音=不出声音。";
-                const audSel = document.createElement("select");
-                audSel.className = "tp-select";
-                for (const [val, txt] of [["generate", t.audioGen], ["forced", t.audioForced], ["none", t.audioNone]]) {
-                    const o = document.createElement("option");
-                    o.value = val;
-                    o.textContent = txt;
-                    if ((seg.audioMode || "generate") === val) o.selected = true;
-                    audSel.appendChild(o);
-                }
-                audSel.onchange = () => {
-                    seg.audioMode = audSel.value;
-                    syncToWidget();
-                    renderUI();
-                };
-                audLbl.appendChild(audSel);
-
-                hLeft.append(chk, hLbl, secLbl, fHint, audLbl);
-
-                // Character swap (Pins): if external pins_cfg is wired, show clear override badge instead of duplicate controls
-                if (mode === "ref2v") {
-                    if (isPinsConnected()) {
-                        const extBadge = document.createElement("span");
-                        extBadge.style.cssText = "font-size:11px;color:#f4d37c;background:#2b2314;border:1px solid #6b5626;border-radius:4px;padding:2px 6px;";
-                        extBadge.textContent = t.swapControlledExt;
-                        hLeft.appendChild(extBadge);
-                    } else {
-                        const swapLbl = document.createElement("label");
-                        swapLbl.textContent = t.swapPinsLbl + ":";
-                        swapLbl.title = state.lang === "en"
-                            ? "Enable character swap (remake=on + optional pins frame index like '0' or 'none,0')."
-                            : "启用=开启人物替换模式(remake/pins)；禁用=普通参考生视频。右边输入框填锁帧索引（如 0 或 none,0，留空亦可）。";
-                        const swapSel = document.createElement("select");
-                        swapSel.className = "tp-select";
-                        for (const [val, txt] of [["off", t.swapOff], ["on", t.swapOn]]) {
-                            const o = document.createElement("option");
-                            o.value = val;
-                            o.textContent = txt;
-                            if ((seg.swapEnabled ? "on" : "off") === val) o.selected = true;
-                            swapSel.appendChild(o);
-                        }
-                        swapSel.onchange = () => {
-                            seg.swapEnabled = swapSel.value === "on";
-                            syncToWidget();
-                            renderUI();
-                        };
-                        swapLbl.appendChild(swapSel);
-                        hLeft.appendChild(swapLbl);
-
-                        if (seg.swapEnabled) {
-                            const pinInp = document.createElement("input");
-                            pinInp.type = "text";
-                            pinInp.className = "tp-input";
-                            pinInp.style.width = "88px";
-                            pinInp.placeholder = t.pinsPh;
-                            pinInp.value = seg.pins || "";
-                            pinInp.onchange = () => { seg.pins = pinInp.value.trim(); syncToWidget(); };
-                            hLeft.appendChild(pinInp);
-                        }
-                    }
-                }
-
-                head.appendChild(hLeft);
-                card.appendChild(head);
-
-                const ta = document.createElement("textarea");
-                ta.className = "tp-textarea";
-                ta.placeholder = t.promptPh;
-                ta.value = seg.prompt || "";
-                ta.oninput = () => { seg.prompt = ta.value; syncToWidget(); };
-
-                if (mode === "t2v") {
-                    const t2vSec = document.createElement("div");
-                    t2vSec.className = "tp-media-sec";
-                    t2vSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.promptTitle}</span><span>${t.promptHintT2V}</span></div>`;
-                    ta.style.minHeight = "110px";
-                    t2vSec.appendChild(ta);
-                    const hint = document.createElement("div");
-                    hint.style.cssText = "font-size:11px;color:#8c96a8;";
-                    hint.textContent = t.t2vHint;
-                    t2vSec.appendChild(hint);
-                    card.appendChild(t2vSec);
-                } else {
-                    const body = document.createElement("div");
-                    body.className = "tp-grid-2";
-                    const leftCol = document.createElement("div");
-                    leftCol.style.cssText = "display:flex;flex-direction:column;gap:6px;";
-
-                    if (mode === "i2v") {
-                        const kfSec = document.createElement("div");
-                        kfSec.className = "tp-media-sec";
-                        kfSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.kfTitle}</span></div>`;
-                        const kfGrid = document.createElement("div");
-                        kfGrid.className = "tp-slots-2";
-                        kfGrid.appendChild(makeSlot(t.firstFrame, seg.firstFrame || "", "image", t, (v) => { seg.firstFrame = v; syncToWidget(); renderUI(); }));
-                        kfGrid.appendChild(makeSlot(t.lastFrame, seg.lastFrame || "", "image", t, (v) => { seg.lastFrame = v; syncToWidget(); renderUI(); }));
-                        kfSec.appendChild(kfGrid);
-                        leftCol.appendChild(kfSec);
-                    } else {
-                        seg.refs = seg.refs || [];
-                        const imgSec = document.createElement("div");
-                        imgSec.className = "tp-media-sec";
-                        imgSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.refPics}</span><span>${seg.refs.filter(Boolean).length}/3</span></div>`;
-                        const imgGrid = document.createElement("div");
-                        imgGrid.className = "tp-slots";
-                        for (let i = 0; i < 3; i++) {
-                            imgGrid.appendChild(makeSlot(t.picSlot(i + 1), seg.refs[i] || "", "image", t, (v) => {
-                                seg.refs[i] = v;
-                                seg.refs = seg.refs.filter(Boolean);
-                                syncToWidget();
-                                renderUI();
-                            }));
-                        }
-                        imgSec.appendChild(imgGrid);
-
-                        seg.refVideos = seg.refVideos || [];
-                        seg.refAudios = seg.refAudios || [];
-                        const avSec = document.createElement("div");
-                        avSec.className = "tp-media-sec";
-                        avSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.refAv}</span></div>`;
-                        const avGrid = document.createElement("div");
-                        avGrid.className = "tp-slots-2";
-                        avGrid.appendChild(makeSlot(t.vidSlot, seg.refVideos[0] || "", "video", t, (v) => { seg.refVideos = v ? [v] : []; syncToWidget(); renderUI(); }));
-                        avGrid.appendChild(makeSlot(t.audSlot, seg.refAudios[0] || "", "audio", t, (v) => { seg.refAudios = v ? [v] : []; syncToWidget(); renderUI(); }));
-                        avSec.appendChild(avGrid);
-                        leftCol.append(imgSec, avSec);
-                    }
-
-                    const rightCol = document.createElement("div");
-                    rightCol.className = "tp-media-sec";
-                    const pTitle = document.createElement("div");
-                    pTitle.className = "tp-media-sec-title";
-                    pTitle.innerHTML = `<span>${t.promptTitle}</span><span>${mode === "i2v" ? t.promptHintI2V : t.promptHintR2V}</span>`;
-                    rightCol.append(pTitle, ta);
-                    body.append(leftCol, rightCol);
-                    card.appendChild(body);
-                }
-
-                container.appendChild(card);
-
-                const statusBar = document.createElement("div");
-                statusBar.className = "tp-status-bar";
-                statusBar.innerHTML = `<span>${t.statusReady(enabledSegs.length, totalSec, totalFrames, fps)}</span><span>Tela C ABI v5</span>`;
-                container.appendChild(statusBar);
-
-                requestAnimationFrame(measureAndFit);
-            };
-
-            if (taskWidget) {
-                const origCb = taskWidget.callback;
-                taskWidget.callback = function () {
-                    const out = origCb ? origCb.apply(this, arguments) : undefined;
-                    renderUI();
-                    return out;
-                };
-            }
-            if (fpsWidget) {
-                const origFpsCb = fpsWidget.callback;
-                fpsWidget.callback = function () {
-                    const out = origFpsCb ? origFpsCb.apply(this, arguments) : undefined;
-                    syncToWidget();
-                    renderUI();
-                    return out;
-                };
-            }
-
-            const domWidget = this.addDOMWidget("tela_pro_director_ui", "div", container, {
-                serialize: false,
-                hideOnZoom: false,
-                getMinHeight: () => 450,
-                getMaxHeight: () => 450,
-            });
-            delete domWidget.computeSize;
-            syncToWidget();
-            renderUI();
-            setTimeout(measureAndFit, 120);
-
-            const onConnectionsChange = this.onConnectionsChange;
-            this.onConnectionsChange = function () {
-                const out = onConnectionsChange ? onConnectionsChange.apply(this, arguments) : undefined;
-                renderUI();
-                return out;
-            };
-
-            const onConfigure = this.onConfigure;
-            this.onConfigure = function () {
-                const out = onConfigure ? onConfigure.apply(this, arguments) : undefined;
-                state = parseState(timelineWidget.value);
-                renderUI();
-                return out;
-            };
-
+            attachDirectorUI(this);
             return r;
+        };
+
+        const onConnectionsChange = nodeType.prototype.onConnectionsChange;
+        nodeType.prototype.onConnectionsChange = function () {
+            const out = onConnectionsChange ? onConnectionsChange.apply(this, arguments) : undefined;
+            attachDirectorUI(this);
+            this._telaProRender?.();
+            return out;
+        };
+
+        const onConfigure = nodeType.prototype.onConfigure;
+        nodeType.prototype.onConfigure = function () {
+            const out = onConfigure ? onConfigure.apply(this, arguments) : undefined;
+            attachDirectorUI(this);
+            this._telaProReload?.();
+            return out;
         };
     },
 });
