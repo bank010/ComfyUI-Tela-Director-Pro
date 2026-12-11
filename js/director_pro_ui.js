@@ -37,12 +37,13 @@ const I18N = {
         kfTitle: "首帧 / 尾帧（留空则按段间衔接）",
         firstFrame: "首帧 (First Frame)",
         lastFrame: "尾帧 (Last Frame)",
-        refPics: "参考图片 (&lt;Picture 1..3&gt;)",
+        refPics: "参考图片 (&lt;Picture 1..9&gt;)",
         refVids: "参考视频 (&lt;Video 1..3&gt;)",
         refAuds: "参考音频 (&lt;Audio 1..3&gt;)",
         picSlot: (i) => `图片${i}`,
         vidSlot: (i) => `视频${i}`,
         audSlot: (i) => `音频${i}`,
+        morePics: "展开更多图片",
         promptTitle: "本组提示词",
         promptHintI2V: "描述首尾帧之间的动作与声音",
         promptHintR2V: "可用 &lt;Picture 1&gt; / &lt;Video 1&gt; / &lt;Audio 1&gt;",
@@ -92,12 +93,13 @@ const I18N = {
         kfTitle: "First / Last Frame (leave empty for continuity)",
         firstFrame: "First Frame",
         lastFrame: "Last Frame",
-        refPics: "Reference Pictures (&lt;Picture 1..3&gt;)",
+        refPics: "Reference Pictures (&lt;Picture 1..9&gt;)",
         refVids: "Reference Videos (&lt;Video 1..3&gt;)",
         refAuds: "Reference Audios (&lt;Audio 1..3&gt;)",
         picSlot: (i) => `Picture ${i}`,
         vidSlot: (i) => `Video ${i}`,
         audSlot: (i) => `Audio ${i}`,
+        morePics: "More Pictures",
         promptTitle: "Segment Prompt",
         promptHintI2V: "Describe motion and audio between keyframes",
         promptHintR2V: "Use &lt;Picture 1&gt; / &lt;Video 1&gt; / &lt;Audio 1&gt;",
@@ -973,12 +975,33 @@ function attachDirectorUI(node) {
                 leftCol.appendChild(kfSec);
             } else {
                 seg.refs = seg.refs || [];
+                const filledPics = seg.refs.filter(Boolean).length;
+                const showCount = filledPics > 3 || seg._showAllPics ? Math.min(9, Math.max(6, filledPics + 1)) : 3;
                 const imgSec = document.createElement("div");
                 imgSec.className = "tp-media-sec";
-                imgSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.refPics}</span><span>${seg.refs.filter(Boolean).length}/3</span></div>`;
+                const imgHead = document.createElement("div");
+                imgHead.className = "tp-media-sec-title";
+                const imgTitle = document.createElement("span");
+                imgTitle.innerHTML = t.refPics;
+                const imgRight = document.createElement("span");
+                imgRight.style.cssText = "display:flex;align-items:center;gap:6px;";
+                const imgCnt = document.createElement("span");
+                imgCnt.textContent = `${filledPics}/9`;
+                imgRight.appendChild(imgCnt);
+                if (showCount < 9) {
+                    const moreBtn = document.createElement("button");
+                    moreBtn.type = "button";
+                    moreBtn.className = "tp-slot-mini";
+                    moreBtn.textContent = "+";
+                    moreBtn.title = t.morePics;
+                    moreBtn.onclick = () => { seg._showAllPics = true; renderUI(); };
+                    imgRight.appendChild(moreBtn);
+                }
+                imgHead.append(imgTitle, imgRight);
+                imgSec.appendChild(imgHead);
                 const imgGrid = document.createElement("div");
                 imgGrid.className = "tp-slots";
-                for (let i = 0; i < 3; i++) {
+                for (let i = 0; i < showCount; i++) {
                     imgGrid.appendChild(makeSlot(t.picSlot(i + 1), seg.refs[i] || "", "image", t, (v) => {
                         seg.refs[i] = v;
                         seg.refs = seg.refs.filter(Boolean);
