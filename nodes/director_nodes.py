@@ -241,7 +241,7 @@ class TelaProReferenceToVideo:
                 "audio_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["audio_vae"]}),
                 "width": ("INT", {"default": 480, "min": 64, "max": 4096, "step": 32, "tooltip": _COMMON_PARAM_TOOLTIPS["width"]}),
                 "height": ("INT", {"default": 864, "min": 64, "max": 4096, "step": 32, "tooltip": _COMMON_PARAM_TOOLTIPS["height"]}),
-                "seconds": ("FLOAT", {"default": 3.0, "min": 0.2, "max": 600.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["seconds"]}),
+                "seconds": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 600.0, "step": 0.1, "tooltip": "生成时长（秒）：填 0 且接了 video_1 时自动匹配原视频全长（长视频自动分段运行）；否则按填的秒数截取。"}),
                 "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5, "tooltip": _COMMON_PARAM_TOOLTIPS["frame_rate"]}),
                 "sampler": (SAMPLER_CHOICES, {"default": "euler", "tooltip": _COMMON_PARAM_TOOLTIPS["sampler"]}),
                 "scheduler": (SCHEDULER_CHOICES, {"default": "default", "tooltip": _COMMON_PARAM_TOOLTIPS["scheduler"]}),
@@ -288,9 +288,17 @@ class TelaProReferenceToVideo:
         vids = (vid,) if vid is not None else ()
         auds = tuple(x for x in (audio_1, audio_2) if x is not None)
 
+        eff_seconds = float(seconds)
+        if eff_seconds <= 0.0 and vids:
+            from ..io_lib.media_io import extract_video_components
+            vt_tmp, _ = extract_video_components(vid, target_fps=fps, max_frames=None)
+            target_frames = max(5, ((int(vt_tmp.shape[0]) - 5) // 17) * 17 + 5)
+        else:
+            target_frames = frames_for_seconds(max(0.2, eff_seconds), fps)
+
         shot = ShotSpec(
             index=1, prompt=prompt, negative_prompt="",
-            frames=frames_for_seconds(seconds, fps), continuity=False, task_type="ref2v",
+            frames=target_frames, continuity=False, task_type="ref2v",
             swap_enabled=bool(pc.get("enabled", False)),
             pins=str(pc.get("pins") or ""),
             keyframe_until=float(pc.get("keyframe_until", 0.9)),
@@ -329,7 +337,7 @@ class TelaProShotGroup:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "seconds": ("FLOAT", {"default": 3.0, "min": 0.2, "max": 600.0, "step": 0.1, "tooltip": "本段时长（秒，支持小数），按导演台的 frame_rate 自动换算成 17k+5 帧数。"}),
+                "seconds": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 600.0, "step": 0.1, "tooltip": "本段时长（秒）：填 0 且接了 video_1 时自动匹配原视频全长并自动切分长视频；也可手动指定如 8.0 秒。"}),
                 "prompt": ("STRING", {"default": "", "multiline": True, "tooltip": "本段的分镜提示词（如启用了公共参数会自动拼接公共提示词）。"}),
             },
             "optional": {
@@ -376,11 +384,21 @@ class TelaProShotGroup:
         eff_ku = float(pc.get("keyframe_until", 0.9)) if pins_cfg is not None else 0.9
         eff_offset = sum(g.frames for g in groups) if int(source_offset) < 0 else int(source_offset)
 
+        eff_sec = float(seconds)
+        if eff_sec <= 0.0 and video_1 is not None:
+            from ..io_lib.media_io import extract_video_components
+            vt_tmp, _ = extract_video_components(video_1, target_fps=24.0, max_frames=None, start_frame=eff_offset)
+            eff_frames = max(5, ((int(vt_tmp.shape[0]) - 5) // 17) * 17 + 5)
+            eff_dur = None
+        else:
+            eff_frames = frames_for_seconds(max(0.2, eff_sec), 24.0)
+            eff_dur = max(0.2, eff_sec)
+
         shot = ShotSpec(
             index=len(groups) + 1,
             prompt=prompt,
             negative_prompt="",
-            frames=frames_for_seconds(seconds, 24.0),
+            frames=eff_frames,
             continuity=bool(continuity),
             task_type=task,
             swap_enabled=eff_swap,
@@ -393,7 +411,7 @@ class TelaProShotGroup:
             first_frame_tensor=first_frame,
             last_frame_tensor=last_frame,
             source_offset=eff_offset,
-            duration_sec=float(seconds),
+            duration_sec=eff_dur,
         )
         groups.append(shot)
         return (tuple(groups),)

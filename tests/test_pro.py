@@ -163,6 +163,52 @@ class TestShotGroupPack(unittest.TestCase):
         self.assertEqual(g2[1].source_offset, g2[0].frames)
         self.assertEqual(g2[1].pins, "0")
 
+
+class TestAutoSplitLongSwap(unittest.TestCase):
+    def test_auto_split_remaps_pins_and_offsets(self):
+        try:
+            import torch  # noqa: F401
+        except ImportError:
+            self.skipTest("torch not installed in local test interpreter")
+        import importlib.util, types
+        pkg_name = "tela_pro_test_pkg"
+        if pkg_name not in sys.modules:
+            pkg = types.ModuleType(pkg_name)
+            pkg.__path__ = [str(ROOT)]
+            sys.modules[pkg_name] = pkg
+        for sub in ("core", "io_lib", "runtime", "nodes"):
+            if f"{pkg_name}.{sub}" not in sys.modules:
+                m = types.ModuleType(f"{pkg_name}.{sub}")
+                m.__path__ = [str(ROOT / sub)]
+                sys.modules[f"{pkg_name}.{sub}"] = m
+        spec = importlib.util.spec_from_file_location(f"{pkg_name}.core.runner", ROOT / "core" / "runner.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _auto_split_long_swap_shot = mod._auto_split_long_swap_shot
+        ShotSpec = sys.modules[f"{pkg_name}.core.plan"].ShotSpec
+        shot = ShotSpec(
+            index=1, prompt="dance", negative_prompt="",
+            frames=690, continuity=False, task_type="ref2v",
+            swap_enabled=True, pins="none,0,120,350,600",
+            image_files=("sheet.png", "kf0.png", "kf120.png", "kf350.png", "kf600.png"),
+        )
+        parts = _auto_split_long_swap_shot(shot, max_seg_frames=328)
+        self.assertEqual(len(parts), 3)
+        # Seg 1: 0..327 -> sheet(none), kf0(0), kf120(120)
+        self.assertEqual(parts[0].frames, 328)
+        self.assertEqual(parts[0].source_offset, 0)
+        self.assertEqual(parts[0].pins, "none,0,120")
+        self.assertEqual(parts[0].image_files, ("sheet.png", "kf0.png", "kf120.png"))
+        # Seg 2: 328..655 -> sheet(none), kf350(350-328=22), kf600(600-328=272)
+        self.assertEqual(parts[1].frames, 328)
+        self.assertEqual(parts[1].source_offset, 328)
+        self.assertEqual(parts[1].pins, "none,22,272")
+        self.assertEqual(parts[1].image_files, ("sheet.png", "kf350.png", "kf600.png"))
+        # Seg 3: remaining 34 frames -> snapped to 22 frames (17*1+5), unpinned sheet fallback
+        self.assertEqual(parts[2].frames, 22)
+        self.assertEqual(parts[2].source_offset, 656)
+        self.assertEqual(parts[2].pins, "")
+
     def test_abi_structs(self):
         import ctypes
         self.assertGreater(ctypes.sizeof(InputsV5), ctypes.sizeof(InputsV4))
