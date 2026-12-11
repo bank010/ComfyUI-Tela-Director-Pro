@@ -102,6 +102,9 @@ def _build_options(cfg: dict, seg: dict) -> list[str]:
     if seg.get("pins"):
         opts.append(f"pins={seg['pins']}")
         opts.append(f"keyframe-until={float(seg.get('keyframe_until', 0.9)):g}")
+    else:
+        # Explicitly clear pins across h3_set() segment transitions in the same engine session
+        opts.append("pins=")
 
     if seg.get("ref_cache"):
         opts.append(f"ref-cache={seg['ref_cache']}")
