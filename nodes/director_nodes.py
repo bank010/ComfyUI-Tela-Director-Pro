@@ -12,7 +12,7 @@ from ..core.plan import (
     snap_canvas,
     snap_frames,
 )
-from ..core.runner import execute_facefix, execute_shots
+from ..core.runner import execute_facefix, execute_image_render, execute_shots
 
 SAMPLER_CHOICES = ["euler", "lcm", "pika_6", "lightx2v_8", "res_multistep", "piflow"]
 SCHEDULER_CHOICES = ["default", "simple", "normal", "karras", "exponential", "sgm_uniform", "beta", "linear_quadratic", "kl_optimal"]
@@ -611,5 +611,63 @@ class TelaProFaceFix:
             spark=spark_val, ref_cache=ref_cache,
             vram_budget=rt.get("vram_budget", "auto"),
             seed=int(seed),
+            quant=tuple(rt.get("quant") or ()),
+        )
+
+
+class TelaProImage:
+    """MiniMax-H3-Image 图像生成/编辑节点（frames=1 + 2D Image VAE）：直接用于生成三视图与融合关键帧。"""
+
+    CATEGORY = "TelaDirectorPro"
+    DESCRIPTION = "基于 Tela 原生 MiniMax-H3-Image 的单帧图像生成与编辑节点（自动 6 步 PDD 加速 + 2D Image VAE）。支持文生图、多图参考融合（生成三视图/关键帧）以及可选 canvas+mask 局部重绘。"
+    FUNCTION = "run"
+    RETURN_TYPES = ("IMAGE", "STRING")
+    RETURN_NAMES = ("image", "report")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": ("MODEL", {"tooltip": "UNETLoader：推荐 minimax-h3-image-nvfp4 / int4（自动 6 步 PDD 加速）。"}),
+                "clip": ("CLIP", {"tooltip": _COMMON_MODEL_TOOLTIPS["clip"]}),
+                "video_vae": ("VAE", {"tooltip": "编码参考图与画布用（minimax_h3_video_vae_int8_convrot）。"}),
+                "width": ("INT", {"default": 1024, "min": 64, "max": 4736, "step": 32, "tooltip": "输出图像宽度（自动对齐为 32 的倍数，最高支持 4736 / 16MP）。"}),
+                "height": ("INT", {"default": 1024, "min": 64, "max": 4736, "step": 32, "tooltip": "输出图像高度（自动对齐为 32 的倍数）。"}),
+                "steps": ("INT", {"default": 0, "min": 0, "max": 50, "tooltip": "去噪步数：0=由模型自动选择官方 6 步 PDD 加速日程；手动填数字可覆盖（如 Ref2VA 底模填 25）。"}),
+                "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["cfg"]}),
+                "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True, "tooltip": _COMMON_PARAM_TOOLTIPS["seed"]}),
+                "prompt": ("STRING", {"default": "", "multiline": True, "tooltip": "图像提示词：用 <Picture 1>、<Picture 2> 引用下方接入的参考图。"}),
+            },
+            "optional": {
+                "image_vae": ("VAE", {"tooltip": "2D Image VAE（ostris_h3_image_vae_fp16，消除大图拼块接缝；不接则自动在 models/vae 下查找）。"}),
+                "picture_1": ("IMAGE", {"tooltip": "第 1 张参考图 (<Picture 1>)，支持接单张或 Image Batch。"}),
+                "picture_2": ("IMAGE", {"tooltip": "第 2 张参考图 (<Picture 2>)。"}),
+                "picture_3": ("IMAGE", {"tooltip": "第 3 张参考图 (<Picture 3>)。"}),
+                "canvas_image": ("IMAGE", {"tooltip": "可选：底图画布（如从原视频抽取的一帧），配合 mask/denoise 做局部或整图编辑。"}),
+                "mask": ("MASK", {"tooltip": "可选：编辑遮罩（白色区域重绘，黑色区域像素级锁定保留）。"}),
+                "denoise": ("FLOAT", {"default": 0.85, "min": 0.05, "max": 1.0, "step": 0.05, "tooltip": "仅在接入 canvas_image 时生效：重绘强度。"}),
+                "attention": (ATTENTION_CHOICES, {"default": "spark", "tooltip": _COMMON_PARAM_TOOLTIPS["attention"]}),
+                "runtime_cfg": ("TELA_PRO_RUNTIME_CFG", {"tooltip": _COMMON_PARAM_TOOLTIPS["runtime_cfg"]}),
+            },
+        }
+
+    def run(
+        self,
+        model, clip, video_vae,
+        width, height, steps, cfg, seed, prompt,
+        image_vae=None, picture_1=None, picture_2=None, picture_3=None,
+        canvas_image=None, mask=None, denoise=0.85,
+        attention="spark", runtime_cfg=None,
+    ):
+        rt = runtime_cfg or {}
+        spark_val = rt.get("spark") or ("on" if attention == "spark" else ("off" if attention == "dense" else "default"))
+        refs = tuple(x for x in (picture_1, picture_2, picture_3) if x is not None)
+        return execute_image_render(
+            model=model, clip=clip, video_vae_obj=video_vae, image_vae_obj=image_vae,
+            width=int(width), height=int(height), prompt=prompt,
+            ref_images=refs, canvas_image=canvas_image, mask_image=mask,
+            denoise=float(denoise), sampler="euler", steps=int(steps), cfg=float(cfg),
+            seed=int(seed), spark=spark_val,
+            vram_budget=rt.get("vram_budget", "auto"),
             quant=tuple(rt.get("quant") or ()),
         )

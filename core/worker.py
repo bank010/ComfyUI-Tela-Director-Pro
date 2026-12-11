@@ -51,7 +51,6 @@ def _build_options(cfg: dict, seg: dict) -> list[str]:
         f"text-encoder={cfg['text_encoder']}",
         f"video-vae={cfg['video_vae']}",
         f"video-vae-decode={cfg['video_vae']}",
-        f"audio-vae={cfg['audio_vae']}",
         f"tokenizer={cfg['tokenizer']}",
         f"vram-budget={cfg['vram_budget']}",
         f"sampler={eff_sampler}",
@@ -60,6 +59,10 @@ def _build_options(cfg: dict, seg: dict) -> list[str]:
         "preview=off",
         "lora=none",
     ]
+    if cfg.get("audio_vae"):
+        opts.append(f"audio-vae={cfg['audio_vae']}")
+    if cfg.get("image_vae"):
+        opts.append(f"image-vae={cfg['image_vae']}")
     spark_val = cfg.get("spark", "on")
     if spark_val in ("on", "off"):
         opts.append(f"spark={spark_val}")
@@ -73,7 +76,7 @@ def _build_options(cfg: dict, seg: dict) -> list[str]:
     knots = seg.get("knots") or cfg.get("knots") or _default_knots_for_sampler(sampler, swap_enabled)
     if knots:
         opts.append(f"knots={knots}")
-    else:
+    elif int(steps) > 0:
         opts.append(f"steps={steps}")
 
     for lora_spec in cfg.get("loras") or ():
@@ -88,10 +91,10 @@ def _build_options(cfg: dict, seg: dict) -> list[str]:
     # Localized canvas / mask / FaceFix crop-and-paste
     if seg.get("canvas"):
         opts.append(f"canvas={seg['canvas']}")
-    if seg.get("mask"):
-        opts.append(f"mask={seg['mask']}")
-    if seg.get("denoise") is not None and float(seg["denoise"]) < 1.0 - 1e-6:
-        opts.append(f"denoise={float(seg['denoise']):g}")
+        if seg.get("mask"):
+            opts.append(f"mask={seg['mask']}")
+        if seg.get("denoise") is not None and float(seg["denoise"]) < 1.0 - 1e-6:
+            opts.append(f"denoise={float(seg['denoise']):g}")
     if seg.get("facefix"):
         opts.append("facefix=on")
         opts.append("diff-diffusion=auto")

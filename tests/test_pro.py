@@ -123,6 +123,15 @@ class TestWorkerOptions(unittest.TestCase):
         self.assertIn("facefix=on", opts_ff)
         self.assertIn("diff-diffusion=auto", opts_ff)
 
+        opts_img = _build_options(
+            {**cfg, "audio_vae": "", "image_vae": "/tmp/ostris.safetensors", "shift": "3/3", "steps": 0},
+            {"audio_mode": "none"},
+        )
+        self.assertIn("image-vae=/tmp/ostris.safetensors", opts_img)
+        self.assertFalse(any(o.startswith("audio-vae=") for o in opts_img))
+        self.assertIn("audio=none", opts_img)
+        self.assertFalse(any(o.startswith("steps=") for o in opts_img))
+
 
 class TestShotGroupPack(unittest.TestCase):
     def test_pack_multi_picture_and_pins(self):

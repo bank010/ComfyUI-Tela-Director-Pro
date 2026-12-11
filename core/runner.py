@@ -835,3 +835,196 @@ def execute_facefix(
     finally:
         if os.environ.get("TELA_PRO_KEEP_TMP") != "1":
             shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def execute_image_render(
+    *,
+    model,
+    clip,
+    video_vae_obj,
+    image_vae_obj=None,
+    audio_vae_obj=None,
+    width: int = 1024,
+    height: int = 1024,
+    prompt: str = "",
+    ref_images: tuple = (),
+    canvas_image=None,
+    mask_image=None,
+    denoise: float = 1.0,
+    grow_px: int = 8,
+    feather_px: int = 12,
+    sampler: str = "euler",
+    steps: int = 0,
+    cfg: float = 1.0,
+    seed: int = 42,
+    spark: str = "on",
+    vram_budget: str = "auto",
+    quant: tuple[str, ...] = (),
+) -> tuple[torch.Tensor, str]:
+    """Single-frame image generation / editing via MiniMax-H3-Image (auto PDD 6-step) or Ref2VA stills."""
+    from ..io_lib.comfy_bridge import _extract_path_from_patcher
+
+    exe = find_executable()
+    lib_path = find_h3_library(exe)
+    rt_root = runtime_root_from_executable(exe)
+    tokenizer_dir = rt_root / "assets" / "qwen2-tokenizer"
+    if not (tokenizer_dir / "vocab.json").is_file():
+        raise FileNotFoundError(f"缺少 tokenizer: {tokenizer_dir}")
+
+    ckpt_path = _extract_path_from_patcher(model, "MODEL (UNETLoader)")
+    clip_patcher = getattr(clip, "patcher", None)
+    if clip_patcher is None:
+        raise ValueError("CLIP 对象缺少 patcher，请使用 ComfyUI CLIPLoader(type=minimax)")
+    te_path = _extract_path_from_patcher(clip_patcher, "CLIP (CLIPLoader)")
+    vvae_patcher = getattr(video_vae_obj, "patcher", None)
+    if vvae_patcher is None:
+        raise ValueError("video_vae 对象缺少 patcher，请使用 ComfyUI VAELoader")
+    vvae_path = _extract_path_from_patcher(vvae_patcher, "video_vae (VAELoader)")
+    resolved_loras = list(getattr(model, "_tela_pro_loras", ()) or ())
+
+    image_vae_val = "auto"
+    if image_vae_obj is not None:
+        ivae_patcher = getattr(image_vae_obj, "patcher", None)
+        if ivae_patcher is not None:
+            image_vae_val = str(_extract_path_from_patcher(ivae_patcher, "image_vae (VAELoader)"))
+
+    avae_path = ""
+    if audio_vae_obj is not None:
+        avae_patcher = getattr(audio_vae_obj, "patcher", None)
+        if avae_patcher is not None:
+            avae_path = str(_extract_path_from_patcher(avae_patcher, "audio_vae (VAELoader)"))
+
+    base_tmp = _choose_work_root()
+    work_dir = Path(tempfile.mkdtemp(prefix="tela-pro-img-", dir=base_tmp))
+    shim_dir = ensure_ffmpeg_shim_dir(work_dir / "_bin")
+    env = subprocess_env(exe, extra_bin_dirs=(shim_dir,) if shim_dir else ())
+
+    try:
+        sheet_paths: list[str] = []
+        for idx, t in enumerate(ref_images):
+            if t is None:
+                continue
+            arr = tensor_to_uint8_rgb(t)
+            for k in range(arr.shape[0]):
+                if len(sheet_paths) >= 9:
+                    break
+                p = work_dir / f"ref_{len(sheet_paths) + 1:02d}.png"
+                save_png(arr[k], p)
+                sheet_paths.append(str(p))
+
+        canvas_path = ""
+        if canvas_image is not None:
+            c_arr = tensor_to_uint8_rgb(canvas_image)
+            cp = work_dir / "canvas.png"
+            save_png(c_arr[0], cp)
+            canvas_path = str(cp)
+
+        mask_spec = ""
+        if mask_image is not None:
+            if not canvas_path:
+                raise ValueError("接入 mask 遮罩时必须同时接入 canvas_image。")
+            m_arr = mask_tensor_to_uint8_rgb(mask_image, target_frames=1, height=int(canvas_image.shape[1]), width=int(canvas_image.shape[2]))
+            mp = work_dir / "mask.png"
+            save_png(m_arr[0], mp)
+            mask_spec = str(mp)
+            if int(grow_px) > 0:
+                mask_spec += f":grow={int(grow_px)}"
+            if int(feather_px) > 0:
+                mask_spec += f":feather={int(feather_px)}"
+
+        out_w = snap_canvas(int(width))
+        out_h = snap_canvas(int(height))
+        out_npz = work_dir / "output.npz"
+        progress_file = work_dir / "progress.json"
+        manifest_path = work_dir / "manifest.json"
+        manifest = {
+            "library": str(lib_path),
+            "progress_file": str(progress_file),
+            "clear_vram_between_segments": True,
+            "engine": {
+                "checkpoint": str(ckpt_path),
+                "text_encoder": str(te_path),
+                "video_vae": str(vvae_path),
+                "image_vae": image_vae_val,
+                "audio_vae": avae_path,
+                "tokenizer": str(tokenizer_dir),
+                "vram_budget": vram_budget,
+                "sampler": sampler,
+                "steps": int(steps),
+                "shift": "3/3",
+                "spark": spark,
+                "loras": resolved_loras,
+                "quant": list(quant),
+            },
+            "segments": [{
+                "index": 1,
+                "task_type": "ref2v" if sheet_paths else "t2v",
+                "swap_enabled": False,
+                "pins": "",
+                "keyframe_until": 0.0,
+                "prompt": prompt,
+                "prompt_neg": "",
+                "cfg_scale": float(cfg),
+                "width": out_w,
+                "height": out_h,
+                "frames": 1,
+                "seed": int(seed),
+                "sampler": sampler,
+                "steps": int(steps),
+                "knots": "",
+                "canvas": canvas_path,
+                "mask": mask_spec,
+                "denoise": float(denoise) if canvas_path else 1.0,
+                "facefix": False,
+                "sheet_paths": sheet_paths,
+                "sheet_megapixels": 0.0,
+                "guides": [],
+                "audio_npy": "",
+                "audio_rate": 32000,
+                "audio_refs": [],
+                "audio_mode": "none",
+                "ref_cache": "",
+                "output_npz": str(out_npz),
+            }],
+        }
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+        worker_py = plugin_root() / "core" / "worker.py"
+        _release_comfy_vram()
+        proc = subprocess.Popen(
+            [sys.executable, str(worker_py), str(manifest_path)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=env, cwd=str(work_dir),
+        )
+        last_state = {}
+        try:
+            while proc.poll() is None:
+                _check_interrupted()
+                _update_progress(progress_file, last_state)
+                time.sleep(0.25)
+        except Exception:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise
+
+        stdout, stderr = proc.communicate()
+        if proc.returncode != 0:
+            err_txt = (stderr or b"").decode("utf-8", errors="replace").strip()
+            out_txt = (stdout or b"").decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"Tela Pro Image 失败 (exit {proc.returncode}):\n{err_txt[-2000:]}\n{out_txt[-500:]}")
+
+        with np.load(out_npz, allow_pickle=False) as npz:
+            f_arr = npz["frames"]
+            sample_ms = float(npz["sample_ms"])
+            decode_ms = float(npz["decode_ms"])
+            peak_mb = int(npz["peak_bytes"]) // (1024 * 1024)
+
+        out_img = torch.from_numpy(f_arr).float().div_(255.0).contiguous()
+        report = f"Tela Pro Image | {out_w}x{out_h} dit={sample_ms/1000:.2f}s dec={decode_ms/1000:.2f}s peak={peak_mb}MB"
+        return out_img, report
+    finally:
+        if os.environ.get("TELA_PRO_KEEP_TMP") != "1":
+            shutil.rmtree(work_dir, ignore_errors=True)
