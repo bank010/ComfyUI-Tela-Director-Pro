@@ -123,6 +123,46 @@ class TestWorkerOptions(unittest.TestCase):
         self.assertIn("facefix=on", opts_ff)
         self.assertIn("diff-diffusion=auto", opts_ff)
 
+
+class TestShotGroupPack(unittest.TestCase):
+    def test_pack_multi_picture_and_pins(self):
+        import importlib.util, types
+        # Import nodes.director_nodes as a proper subpackage so relative imports resolve offline without torch/comfy
+        pkg = types.ModuleType("tela_pro_test_pkg")
+        pkg.__path__ = [str(ROOT)]
+        sys.modules.setdefault("tela_pro_test_pkg", pkg)
+        spec = importlib.util.spec_from_file_location("tela_pro_test_pkg.nodes.director_nodes", ROOT / "nodes" / "director_nodes.py")
+        subpkg = types.ModuleType("tela_pro_test_pkg.nodes")
+        subpkg.__path__ = [str(ROOT / "nodes")]
+        sys.modules.setdefault("tela_pro_test_pkg.nodes", subpkg)
+        # Ensure core/io_lib/runtime subpackages resolve under tela_pro_test_pkg
+        for sub in ("core", "io_lib", "runtime"):
+            m = types.ModuleType(f"tela_pro_test_pkg.{sub}")
+            m.__path__ = [str(ROOT / sub)]
+            sys.modules.setdefault(f"tela_pro_test_pkg.{sub}", m)
+        mod = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(mod)
+        except ImportError:
+            # Skip if torch isn't installed in minimal local test Python
+            self.skipTest("torch not installed in local test interpreter")
+        node = mod.TelaProShotGroup()
+        (g1,) = node.pack(
+            seconds=5.0, prompt="seg1",
+            picture_1="img1", picture_2="img2", picture_3="img3",
+            video_1="vid1", swap_enabled=True, pins="0,48", source_offset=-1,
+        )
+        (g2,) = node.pack(
+            seconds=4.0, prompt="seg2", prev_groups=g1,
+            picture_1="img4", video_1="vid1", swap_enabled=True, pins="0", source_offset=-1,
+        )
+        self.assertEqual(len(g2), 2)
+        self.assertEqual(len(g2[0].image_tensors), 3)
+        self.assertEqual(g2[0].pins, "0,48")
+        self.assertEqual(g2[0].source_offset, 0)
+        self.assertEqual(g2[1].source_offset, g2[0].frames)
+        self.assertEqual(g2[1].pins, "0")
+
     def test_abi_structs(self):
         import ctypes
         self.assertGreater(ctypes.sizeof(InputsV5), ctypes.sizeof(InputsV4))

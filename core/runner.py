@@ -175,13 +175,20 @@ def _materialize_shot_media(
         for v_obj in (*shot.video_inputs, *extra_ref_videos):
             if v_obj is None or len(guides_payload) >= 3:
                 continue
-            vt, va = extract_video_components(v_obj, target_fps=24.0, max_frames=shot.frames)
+            start_f = int(shot.source_offset or 0)
+            vt, va = extract_video_components(v_obj, target_fps=24.0, max_frames=shot.frames, start_frame=start_f)
+            if vt.shape[0] == 0 and start_f > 0:
+                # Caller already passed a pre-trimmed video clip for this segment
+                vt, va = extract_video_components(v_obj, target_fps=24.0, max_frames=shot.frames, start_frame=0)
             if shot.swap_enabled and vt.shape[0] < shot.frames:
                 # Auto-trim remake target frames down to largest 17k+5 <= guide length so user doesn't hit frame-mismatch errors
                 max_valid = ((int(vt.shape[0]) - 5) // 17) * 17 + 5
                 if max_valid >= 5:
                     shot = replace(shot, frames=max_valid)
                     vt = vt[:max_valid]
+                    if va is not None:
+                        from ..io_lib.media_io import slice_audio_for_frames
+                        va = slice_audio_for_frames(va, 0, max_valid, 24.0)
                 else:
                     raise ValueError(f"参考视频太短（只有 {vt.shape[0]} 帧），至少需要 5 帧。")
             idx = len(guides_payload) + 1

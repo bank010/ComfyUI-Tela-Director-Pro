@@ -334,14 +334,19 @@ class TelaProShotGroup:
             },
             "optional": {
                 "prev_groups": ("TELA_PRO_SHOT_GROUP", {"tooltip": "接上一段 Shot Group 的输出，实现多段串联。"}),
-                "picture_1": ("IMAGE", {"tooltip": "本段第 1 张参考图 (<Picture 1>)，Ref2V 模式用。"}),
+                "picture_1": ("IMAGE", {"tooltip": "本段第 1 张参考图 (<Picture 1>)，也支持接入多张图的 Image Batch（如上游一次生成的多个关键帧）。"}),
                 "picture_2": ("IMAGE", {"tooltip": "本段第 2 张参考图 (<Picture 2>)，Ref2V 模式用。"}),
-                "video_1": ("VIDEO", {"tooltip": "本段参考视频 (<Video 1>)，Ref2V 模式用。"}),
+                "picture_3": ("IMAGE", {"tooltip": "本段第 3 张参考图 (<Picture 3>)，Ref2V 模式用。"}),
+                "picture_4": ("IMAGE", {"tooltip": "本段第 4 张参考图 (<Picture 4>)，Ref2V 模式用。"}),
+                "video_1": ("VIDEO", {"tooltip": "本段参考视频 (<Video 1>)：接上游 LoadVideo 或视频片段输出。"}),
                 "audio_1": ("AUDIO", {"tooltip": "本段参考/原声音乐 (<Audio 1>)，Ref2V 模式用。"}),
                 "first_frame": ("IMAGE", {"tooltip": "本段首帧（I2V 模式用）。"}),
                 "last_frame": ("IMAGE", {"tooltip": "本段尾帧（I2V 模式用）。"}),
-                "audio_mode": (AUDIO_CHOICES, {"default": "generate", "tooltip": _COMMON_PARAM_TOOLTIPS["audio_mode"]}),
-                "pins_cfg": ("TELA_PRO_PINS", {"tooltip": "可选：只控制本段的人物替换开关（若导演台也接了 pins_cfg，则导演台统一接管）。"}),
+                "audio_mode": (AUDIO_CHOICES, {"default": "forced", "tooltip": _COMMON_PARAM_TOOLTIPS["audio_mode"]}),
+                "swap_enabled": ("BOOLEAN", {"default": False, "tooltip": "直接在本积木内开启人物替换（Viggle Remake）；也可外接 pins_cfg 统一接管。"}),
+                "pins": ("STRING", {"default": "", "tooltip": "关键帧锁定帧号（仅 swap_enabled=True 时生效）：例如 '0,212' 或 'none,0'，留空则不锁帧。"}),
+                "source_offset": ("INT", {"default": -1, "min": -1, "max": 100000, "tooltip": "当多段接入同一个完整原视频时：-1=自动按前面段落总帧数顺延截取，>=0=手动指定从原视频第几帧开始截。"}),
+                "pins_cfg": ("TELA_PRO_PINS", {"tooltip": "可选：外接 Tela Pro Swap Pins 覆盖本段的 swap_enabled 与 pins（若导演台也接了 pins_cfg，则导演台统一接管）。"}),
                 "continuity": ("BOOLEAN", {"default": True, "tooltip": "True=允许本段从上一段结尾衔接（需导演台开启 continuity）；False=本段独立生成不衔接上段。"}),
             },
         }
@@ -349,13 +354,14 @@ class TelaProShotGroup:
     def pack(
         self,
         seconds, prompt,
-        prev_groups=None, picture_1=None, picture_2=None,
+        prev_groups=None, picture_1=None, picture_2=None, picture_3=None, picture_4=None,
         video_1=None, audio_1=None, first_frame=None, last_frame=None,
-        audio_mode="generate", pins_cfg=None, continuity=True,
+        audio_mode="forced", swap_enabled=False, pins="", source_offset=-1,
+        pins_cfg=None, continuity=True,
     ):
         groups = list(prev_groups or ())
         pc = pins_cfg or {}
-        imgs = tuple(x for x in (picture_1, picture_2) if x is not None)
+        imgs = tuple(x for x in (picture_1, picture_2, picture_3, picture_4) if x is not None)
         vids = (video_1,) if video_1 is not None else ()
         auds = (audio_1,) if audio_1 is not None else ()
         if first_frame is not None or last_frame is not None:
@@ -365,6 +371,11 @@ class TelaProShotGroup:
         else:
             task = "t2v"
 
+        eff_swap = bool(pc.get("enabled", False)) if pins_cfg is not None else bool(swap_enabled)
+        eff_pins = str(pc.get("pins") or "") if pins_cfg is not None else str(pins or "").strip()
+        eff_ku = float(pc.get("keyframe_until", 0.9)) if pins_cfg is not None else 0.9
+        eff_offset = sum(g.frames for g in groups) if int(source_offset) < 0 else int(source_offset)
+
         shot = ShotSpec(
             index=len(groups) + 1,
             prompt=prompt,
@@ -372,16 +383,16 @@ class TelaProShotGroup:
             frames=frames_for_seconds(seconds, 24.0),
             continuity=bool(continuity),
             task_type=task,
-            swap_enabled=bool(pc.get("enabled", False)),
-            pins=str(pc.get("pins") or ""),
-            keyframe_until=float(pc.get("keyframe_until", 0.9)),
+            swap_enabled=eff_swap,
+            pins=eff_pins,
+            keyframe_until=eff_ku,
             audio_mode=audio_mode,
             image_tensors=imgs,
             video_inputs=vids,
             audio_inputs=auds,
             first_frame_tensor=first_frame,
             last_frame_tensor=last_frame,
-            source_offset=0,
+            source_offset=eff_offset,
             duration_sec=float(seconds),
         )
         groups.append(shot)
