@@ -156,7 +156,7 @@ def _auto_split_long_swap_shot(shot: ShotSpec, max_seg_frames: int = 328) -> lis
 
         seg_start = cursor
         seg_end = cursor + seg_f - 1
-        if raw_pins and total_imgs > 0 and n_t <= 1 and n_f == 0:
+        if raw_pins and total_imgs > 0 and n_t == 1 and n_f == 0:
             seg_pins_list: list[str] = []
             keep_indices: list[int] = []
             for idx in range(total_imgs):
@@ -185,7 +185,18 @@ def _auto_split_long_swap_shot(shot: ShotSpec, max_seg_frames: int = 328) -> lis
             keep_t: list = []
             keep_f: list[str] = []
             seg_pins_list = []
-            for idx in range(n_t + n_f):
+            # Flatten batch image tensors if needed so 1 tensor with B=1 or B>1 maps 1-to-1 with pins
+            flat_tensors: list = []
+            for t in shot.image_tensors:
+                if t is None:
+                    continue
+                if hasattr(t, "shape") and t.ndim == 4 and t.shape[0] > 1:
+                    for bi in range(int(t.shape[0])):
+                        flat_tensors.append(t[bi:bi + 1].contiguous())
+                else:
+                    flat_tensors.append(t)
+            n_ft = len(flat_tensors)
+            for idx in range(n_ft + n_f):
                 tok = raw_pins[idx] if idx < len(raw_pins) else "none"
                 is_unpinned = tok.lower() in ("none", "off", "-1")
                 in_win = False
@@ -201,14 +212,14 @@ def _auto_split_long_swap_shot(shot: ShotSpec, max_seg_frames: int = 328) -> lis
                     except ValueError:
                         pass
                 if in_win:
-                    if idx < n_t:
-                        keep_t.append(shot.image_tensors[idx])
+                    if idx < n_ft:
+                        keep_t.append(flat_tensors[idx])
                     else:
-                        keep_f.append(shot.image_files[idx - n_t])
+                        keep_f.append(shot.image_files[idx - n_ft])
                     seg_pins_list.append(mapped)
             if not keep_t and not keep_f:
-                if n_t:
-                    keep_t.append(shot.image_tensors[0])
+                if n_ft:
+                    keep_t.append(flat_tensors[0])
                 elif n_f:
                     keep_f.append(shot.image_files[0])
                 seg_pins_list = ["none"]
@@ -408,10 +419,22 @@ def _materialize_shot_media(
         if not audio_npy and not has_single_guide_audio:
             eff_audio_mode = "generate"
 
-    # Format pins strictly to match sheet_paths count if user gave a single index like "0"
+    # Format pins strictly to match sheet_paths count; if user supplied more pins than sheets
+    # (e.g. from unsplit short video or leftover tokens), align cleanly without crashing C ABI.
     pins_str = (shot.pins or "").strip() if shot.swap_enabled else ""
-    if pins_str and len(sheet_paths) > 1 and "," not in pins_str and " " not in pins_str:
-        pins_str = ",".join(["none"] * (len(sheet_paths) - 1) + [pins_str])
+    if pins_str and len(sheet_paths) > 0:
+        if len(sheet_paths) > 1 and "," not in pins_str and " " not in pins_str:
+            pins_str = ",".join(["none"] * (len(sheet_paths) - 1) + [pins_str])
+        else:
+            parts_p = [p.strip() for p in pins_str.replace(" ", ",").split(",") if p.strip()]
+            if len(parts_p) > len(sheet_paths):
+                parts_p = parts_p[:len(sheet_paths)]
+            elif len(parts_p) < len(sheet_paths):
+                parts_p.extend(["none"] * (len(sheet_paths) - len(parts_p)))
+            if all(p.lower() in ("none", "off", "-1") for p in parts_p):
+                pins_str = ""
+            else:
+                pins_str = ",".join(parts_p)
 
     return {
         "index": shot.index,
