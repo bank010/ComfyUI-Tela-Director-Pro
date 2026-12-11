@@ -265,6 +265,8 @@ def _run_job(manifest_path: Path) -> None:
                     save_dict["latent"] = np.ctypeslib.as_array(out.latent, shape=(int(out.latent_floats),)).reshape(shape).copy()
 
             np.savez(seg["output_npz"], **save_dict)
+            if out.latent:
+                del save_dict
             if job.get("clear_vram_between_segments") and idx + 1 < len(segments):
                 lib.h3_free_vram(engine)
     finally:

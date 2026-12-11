@@ -308,6 +308,26 @@ def _materialize_shot_media(
     }
 
 
+def _choose_work_root() -> Path:
+    """Prefer ComfyUI temp directory (usually on larger data disk like /root/autodl-tmp) over small /tmp overlay."""
+    candidates: list[Path] = []
+    try:
+        import folder_paths
+        candidates.append(Path(folder_paths.get_temp_directory()))
+    except Exception:
+        pass
+    candidates.append(Path(tempfile.gettempdir()))
+    for cand in candidates:
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            usage = shutil.disk_usage(cand)
+            if usage.free >= 2 * 1024 ** 3:
+                return cand
+        except Exception:
+            continue
+    return Path(tempfile.gettempdir())
+
+
 def execute_shots(
     shots: list[ShotSpec],
     layout: TimelineLayout,
@@ -375,7 +395,7 @@ def execute_shots(
             lp = resolve_model_path("loras", item)
             resolved_loras.append(f"{lp}:1.0:branch")
 
-    base_tmp = Path(tempfile.gettempdir())
+    base_tmp = _choose_work_root()
     work_dir = Path(tempfile.mkdtemp(prefix="tela-pro-", dir=base_tmp))
     shim_dir = ensure_ffmpeg_shim_dir(work_dir / "_bin")
     env = subprocess_env(exe, extra_bin_dirs=(shim_dir,) if shim_dir else ())
