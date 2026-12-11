@@ -24,9 +24,11 @@ from ..io_lib.media_io import (
     join_audios,
     load_audio_file,
     load_image_tensor,
+    mask_tensor_to_uint8_rgb,
     resolve_input_media,
     save_png,
     tensor_to_uint8_rgb,
+    write_mp4_from_uint8,
 )
 from ..io_lib.paths import resolve_model_path
 from ..runtime.installer import find_executable, find_h3_library, plugin_root, runtime_root_from_executable, subprocess_env
@@ -580,6 +582,197 @@ def execute_shots(
             out_latent = {"samples": torch.zeros((1, 24, 1, layout.height // 16, layout.width // 16))}
         report_lines.append(f"总计 {cursor} 帧 ({cursor/layout.frame_rate:.2f}s)")
         return all_images, joined_audio, out_latent, float(layout.frame_rate), int(cursor), "\n".join(report_lines)
+    finally:
+        if os.environ.get("TELA_PRO_KEEP_TMP") != "1":
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def execute_facefix(
+    images: torch.Tensor,
+    *,
+    model,
+    clip,
+    video_vae_obj,
+    audio_vae_obj,
+    ref_face: torch.Tensor | None = None,
+    face_mask: torch.Tensor | None = None,
+    audio: dict | None = None,
+    prompt: str = "Sharp natural eyes, lips, and realistic skin texture matching <Picture 1>.",
+    sampler: str = "euler",
+    scheduler: str = "default",
+    custom_sigmas=None,
+    steps: int = 4,
+    cfg_scale: float = 1.0,
+    denoise: float = 0.60,
+    feather_px: int = 12,
+    grow_px: int = 6,
+    crop_megapixels: float = 0.35,
+    auto_expand: float = 1.45,
+    frame_rate: float = 24.0,
+    video_shift: float = 12.0,
+    audio_shift: float = 3.0,
+    spark: str = "on",
+    ref_cache: str = "auto",
+    vram_budget: str = "auto",
+    seed: int = 42,
+    quant: tuple[str, ...] = (),
+) -> tuple[torch.Tensor, dict, dict, float, int, str]:
+    """Run Tela native `--canvas` + `--mask` + `--facefix` crop-and-paste on an existing video batch."""
+    from ..io_lib.face_detect import detect_face_mask_video
+
+    exe = find_executable()
+    lib_path = find_h3_library(exe)
+    rt_root = runtime_root_from_executable(exe)
+    tokenizer_dir = rt_root / "assets" / "qwen2-tokenizer"
+    if not (tokenizer_dir / "vocab.json").is_file():
+        raise FileNotFoundError(f"缺少 tokenizer: {tokenizer_dir}")
+
+    ckpt_path, te_path, vvae_path, avae_path, resolved_loras = resolve_from_comfy_objects(
+        model, clip, video_vae_obj, audio_vae_obj,
+    )
+
+    f_in = int(images.shape[0])
+    if f_in < 5:
+        raise ValueError(f"视频人脸修复至少需要 5 帧，当前只有 {f_in} 帧。")
+    valid_f = ((f_in - 5) // 17) * 17 + 5
+    src_frames = images[:valid_f].contiguous()
+    h, w = int(src_frames.shape[1]), int(src_frames.shape[2])
+    out_w = snap_canvas(w)
+    out_h = snap_canvas(h)
+
+    base_tmp = _choose_work_root()
+    work_dir = Path(tempfile.mkdtemp(prefix="tela-pro-ff-", dir=base_tmp))
+    shim_dir = ensure_ffmpeg_shim_dir(work_dir / "_bin")
+    env = subprocess_env(exe, extra_bin_dirs=(shim_dir,) if shim_dir else ())
+
+    try:
+        # 1. Materialize canvas MP4 (at 24fps for Tela geometry)
+        canvas_u8 = tensor_to_uint8_rgb(src_frames)
+        canvas_mp4 = work_dir / "canvas.mp4"
+        write_mp4_from_uint8(canvas_u8, 24.0, canvas_mp4, audio=None)
+
+        # 2. Materialize mask MP4 (either explicit ComfyUI MASK/IMAGE or automatic YuNet face detector)
+        if face_mask is not None:
+            mask_u8 = mask_tensor_to_uint8_rgb(face_mask, target_frames=valid_f, height=h, width=w)
+        else:
+            mask_u8 = detect_face_mask_video(src_frames, expand_scale=float(auto_expand))
+        mask_mp4 = work_dir / "face_mask.mp4"
+        write_mp4_from_uint8(mask_u8, 24.0, mask_mp4, audio=None)
+        mask_spec = f"{mask_mp4}"
+        if int(grow_px) > 0:
+            mask_spec += f":grow={int(grow_px)}"
+        if int(feather_px) > 0:
+            mask_spec += f":feather={int(feather_px)}"
+
+        # 3. Optional high-res face reference sheet
+        sheet_paths: list[str] = []
+        if ref_face is not None:
+            ref_u8 = tensor_to_uint8_rgb(ref_face)
+            p = work_dir / "ref_face.png"
+            save_png(ref_u8[0], p)
+            sheet_paths.append(str(p))
+
+        knots_csv = _compute_scheduler_knots(scheduler, sampler, int(steps), float(video_shift), custom_sigmas=custom_sigmas)
+        out_npz = work_dir / "output.npz"
+        progress_file = work_dir / "progress.json"
+        manifest_path = work_dir / "manifest.json"
+        manifest = {
+            "library": str(lib_path),
+            "progress_file": str(progress_file),
+            "clear_vram_between_segments": True,
+            "engine": {
+                "checkpoint": str(ckpt_path),
+                "text_encoder": str(te_path),
+                "video_vae": str(vvae_path),
+                "audio_vae": str(avae_path),
+                "tokenizer": str(tokenizer_dir),
+                "vram_budget": vram_budget,
+                "sampler": sampler,
+                "steps": int(steps),
+                "shift": f"{video_shift:g}/{audio_shift:g}",
+                "spark": spark,
+                "loras": resolved_loras,
+                "quant": list(quant),
+            },
+            "segments": [{
+                "index": 1,
+                "task_type": "ref2v",
+                "swap_enabled": False,
+                "pins": "",
+                "keyframe_until": 0.0,
+                "prompt": prompt,
+                "prompt_neg": "",
+                "cfg_scale": float(cfg_scale),
+                "width": out_w,
+                "height": out_h,
+                "frames": int(valid_f),
+                "seed": int(seed),
+                "sampler": sampler,
+                "steps": int(steps),
+                "knots": knots_csv or "",
+                "canvas": str(canvas_mp4),
+                "mask": mask_spec,
+                "denoise": float(denoise),
+                "facefix": True,
+                "sheet_paths": sheet_paths,
+                "sheet_megapixels": 0.92 if sheet_paths else 0.0,
+                "guides": [],
+                "audio_npy": "",
+                "audio_rate": 32000,
+                "audio_refs": [],
+                "audio_mode": "none",
+                "ref_cache": "" if ref_cache == "off" else ref_cache,
+                "extra_options": [f"megapixels={float(crop_megapixels):.2f}"] if float(crop_megapixels) > 0 else [],
+                "output_npz": str(out_npz),
+            }],
+        }
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+        worker_py = plugin_root() / "core" / "worker.py"
+        _release_comfy_vram()
+        proc = subprocess.Popen(
+            [sys.executable, str(worker_py), str(manifest_path)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=env, cwd=str(work_dir),
+        )
+        last_state = {}
+        try:
+            while proc.poll() is None:
+                _check_interrupted()
+                _update_progress(progress_file, last_state)
+                time.sleep(0.3)
+        except Exception:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise
+
+        stdout, stderr = proc.communicate()
+        if proc.returncode != 0:
+            err_txt = (stderr or b"").decode("utf-8", errors="replace").strip()
+            out_txt = (stdout or b"").decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"Tela FaceFix 失败 (exit {proc.returncode}):\n{err_txt[-2000:]}\n{out_txt[-500:]}")
+
+        with np.load(out_npz, allow_pickle=False) as npz:
+            f_arr = npz["frames"]
+            lat_arr = npz["latent"] if "latent" in npz else None
+            sample_ms = float(npz["sample_ms"])
+            decode_ms = float(npz["decode_ms"])
+            peak_mb = int(npz["peak_bytes"]) // (1024 * 1024)
+
+        out_frames = torch.from_numpy(f_arr).float().div_(255.0).contiguous()
+        # Preserve trailing frames if input frame count exceeded 17k+5
+        if valid_f < f_in:
+            out_frames = torch.cat([out_frames, images[valid_f:].detach().cpu().float()], dim=0).contiguous()
+        out_audio = audio if audio is not None else join_audios([None], [int(out_frames.shape[0])], fps=float(frame_rate))
+        out_latent = {"samples": torch.from_numpy(lat_arr).unsqueeze(0).contiguous()} if lat_arr is not None else {"samples": torch.zeros((1, 24, 1, out_h // 16, out_w // 16))}
+        report = (
+            f"Tela Pro FaceFix | full={out_w}x{out_h} frames={out_frames.shape[0]} denoise={denoise:.2f} "
+            f"dit={sample_ms/1000:.1f}s dec={decode_ms/1000:.1f}s peak={peak_mb}MB"
+        )
+        return out_frames, out_audio, out_latent, float(frame_rate), int(out_frames.shape[0]), report
     finally:
         if os.environ.get("TELA_PRO_KEEP_TMP") != "1":
             shutil.rmtree(work_dir, ignore_errors=True)

@@ -111,6 +111,16 @@ class TestWorkerOptions(unittest.TestCase):
         self.assertIn("knots=1.0,0.85,0.5,0.0", opts_sched)
         self.assertFalse(any(o.startswith("steps=") for o in opts_sched))
 
+        opts_ff = _build_options(cfg, {
+            "canvas": "/tmp/c.mp4", "mask": "/tmp/m.mp4:grow=6:feather=12",
+            "denoise": 0.55, "facefix": True, "audio_mode": "none",
+        })
+        self.assertIn("canvas=/tmp/c.mp4", opts_ff)
+        self.assertIn("mask=/tmp/m.mp4:grow=6:feather=12", opts_ff)
+        self.assertIn("denoise=0.55", opts_ff)
+        self.assertIn("facefix=on", opts_ff)
+        self.assertIn("diff-diffusion=auto", opts_ff)
+
     def test_abi_structs(self):
         import ctypes
         self.assertGreater(ctypes.sizeof(InputsV5), ctypes.sizeof(InputsV4))

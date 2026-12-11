@@ -85,6 +85,17 @@ def _build_options(cfg: dict, seg: dict) -> list[str]:
     if seg.get("last_frame"):
         opts.append(f"last-frame={seg['last_frame']}")
 
+    # Localized canvas / mask / FaceFix crop-and-paste
+    if seg.get("canvas"):
+        opts.append(f"canvas={seg['canvas']}")
+    if seg.get("mask"):
+        opts.append(f"mask={seg['mask']}")
+    if seg.get("denoise") is not None and float(seg["denoise"]) < 1.0 - 1e-6:
+        opts.append(f"denoise={float(seg['denoise']):g}")
+    if seg.get("facefix"):
+        opts.append("facefix=on")
+        opts.append("diff-diffusion=auto")
+
     # Character swap switch (remake + optional pins)
     if swap_enabled:
         opts.append("remake=on")

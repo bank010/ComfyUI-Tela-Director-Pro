@@ -40,6 +40,7 @@
 | **`Tela Pro Ref2V (参考生视频)`** | 单段参考生视频：直连 `picture_1..3`、`video_1`、`audio_1..2`，可选接 `pins_cfg` 做人物替换 |
 | **`Tela Pro I2V (图生视频/首尾帧)`** | 单段图生视频 / 首尾帧过渡 |
 | **`Tela Pro T2V (文生视频)`** | 单段纯文本生成有声视频 |
+| **`Tela Pro FaceFix (视频人脸修复)`** | 第二步视频人脸高分修脸：支持自动 YuNet 人脸追踪遮罩或外接 `face_mask`，调用 Tela 原生 `--facefix` 裁切重绘人脸并羽化贴回，背景和原声零损失 |
 | **`Tela Pro Swap Pins (人物替换开关)`** | 独立人物替换开关（`enabled` 启用/禁用、`pins` 帧索引、`keyframe_until`）；接上导演台时统一接管各段开关，断开则恢复逐段控制 |
 | **`Tela Pro Runtime Settings (高级设置)`** | 可选底层覆盖面板：`vram_budget` 显存上限、`quant_dit` / `quant_attn` / `quant_text` 精度与 `step_cache_thresh` |
 | **`Tela Pro Check Runtime (运行时检查)`** | 检测 GPU 架构与 Tela C ABI 状态，缺少运行时自动下载官方包至 `.runtime/` |

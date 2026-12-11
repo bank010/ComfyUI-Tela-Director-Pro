@@ -11,7 +11,7 @@ from ..core.plan import (
     parse_timeline_data,
     snap_canvas,
 )
-from ..core.runner import execute_shots
+from ..core.runner import execute_facefix, execute_shots
 
 SAMPLER_CHOICES = ["euler", "lcm", "pika_6", "lightx2v_8", "res_multistep", "piflow"]
 SCHEDULER_CHOICES = ["default", "simple", "normal", "karras", "exponential", "sgm_uniform", "beta", "linear_quadratic", "kl_optimal"]
@@ -522,5 +522,81 @@ class TelaProDirector:
             clear_vram_between_segments=bool(clear_vram_between_segments),
             audio_mode="generate",
             ref_cache=ref_cache,
+            quant=tuple(rt.get("quant") or ()),
+        )
+
+
+class TelaProFaceFix:
+    """视频人脸修复（Tela 原生 --canvas + --mask + --facefix）：裁切高分重绘人脸并羽化贴回，背景和原声完全不变。"""
+
+    CATEGORY = "TelaDirectorPro"
+    DESCRIPTION = "第二步视频人脸修复：接在人物替换或 Ref2V 后面。支持自动人脸追踪遮罩（或外接 face_mask），底层调用 Tela 原生 --facefix 只重绘裁切放大的人脸区域并羽化贴回，背景与原声零损失。"
+    FUNCTION = "run"
+    RETURN_TYPES = ("IMAGE", "AUDIO", "LATENT", "FLOAT", "INT", "STRING")
+    RETURN_NAMES = ("images", "audio", "latent", "fps", "frame_count", "report")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": ("MODEL", {"tooltip": "UNETLoader（FaceFix 必须用 Ref2VA 权重 + 4步/6步加速 LoRA，不能用 viggle-remake-swap）。"}),
+                "clip": ("CLIP", {"tooltip": _COMMON_MODEL_TOOLTIPS["clip"]}),
+                "video_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["video_vae"]}),
+                "audio_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["audio_vae"]}),
+                "images": ("IMAGE", {"tooltip": "待修复的视频帧序列（直接接上一级 Director 或 Ref2V 的 images 输出）。"}),
+                "denoise": ("FLOAT", {"default": 0.55, "min": 0.1, "max": 1.0, "step": 0.05, "tooltip": "重绘强度：推荐 0.45~0.65，既恢复人脸锐度又保留原口型与表情节奏。"}),
+                "sampler": (SAMPLER_CHOICES, {"default": "euler", "tooltip": _COMMON_PARAM_TOOLTIPS["sampler"]}),
+                "scheduler": (SCHEDULER_CHOICES, {"default": "simple", "tooltip": _COMMON_PARAM_TOOLTIPS["scheduler"]}),
+                "steps": ("INT", {"default": 4, "min": 1, "max": 100, "tooltip": "Ref2VA 4步 LoRA 填 4；6步 Pika 填 6；无 LoRA 填 20~25。"}),
+                "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["cfg"]}),
+                "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True, "tooltip": _COMMON_PARAM_TOOLTIPS["seed"]}),
+                "prompt": ("STRING", {
+                    "default": "Sharp natural eyes, lips, and realistic skin texture matching <Picture 1>.",
+                    "multiline": True,
+                    "tooltip": "修脸提示词：配合 ref_face 时保留 <Picture 1>，描述清晰自然五官与肤质。",
+                }),
+            },
+            "optional": {
+                "ref_face": ("IMAGE", {"tooltip": "推荐接入高清人物参考照或三视图 (<Picture 1>)，让五官严格对齐参考身份。"}),
+                "face_mask": ("MASK", {"tooltip": "可选：自定义人脸遮罩；不接时自动使用内置 YuNet 逐帧追踪主人物面部并生成平滑椭圆遮罩。"}),
+                "audio": ("AUDIO", {"tooltip": "可选：透传上一级输出的 AUDIO，原封不动保留原声。"}),
+                "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5, "tooltip": _COMMON_PARAM_TOOLTIPS["frame_rate"]}),
+                "crop_megapixels": ("FLOAT", {"default": 0.35, "min": 0.26, "max": 1.0, "step": 0.05, "tooltip": "人脸裁切框内重绘的像素总量（MP）：默认 0.35（远大于全图中的人脸像素），越大五官越细腻。"}),
+                "feather_px": ("INT", {"default": 12, "min": 0, "max": 64, "step": 2, "tooltip": "遮罩边缘羽化像素（默认 12px，消除贴回接缝）。"}),
+                "grow_px": ("INT", {"default": 6, "min": 0, "max": 48, "step": 2, "tooltip": "遮罩外扩像素（默认 6px）。"}),
+                "auto_expand": ("FLOAT", {"default": 1.45, "min": 1.0, "max": 2.5, "step": 0.05, "tooltip": "自动人脸检测遮罩放大倍数（1.45 包住全脸+下巴+眉毛）。"}),
+                "video_shift": ("FLOAT", {"default": 12.0, "min": 1.0, "max": 24.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["video_shift"]}),
+                "audio_shift": ("FLOAT", {"default": 3.0, "min": 0.1, "max": 24.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["audio_shift"]}),
+                "attention": (ATTENTION_CHOICES, {"default": "spark", "tooltip": _COMMON_PARAM_TOOLTIPS["attention"]}),
+                "accel_mode": (ACCEL_CHOICES, {"default": "ref_cache_auto", "tooltip": _COMMON_PARAM_TOOLTIPS["accel_mode"]}),
+                "sigmas": ("SIGMAS", {"tooltip": _COMMON_PARAM_TOOLTIPS["sigmas"]}),
+                "runtime_cfg": ("TELA_PRO_RUNTIME_CFG", {"tooltip": _COMMON_PARAM_TOOLTIPS["runtime_cfg"]}),
+            },
+        }
+
+    def run(
+        self,
+        model, clip, video_vae, audio_vae, images, denoise,
+        sampler, scheduler, steps, cfg, seed, prompt,
+        ref_face=None, face_mask=None, audio=None, frame_rate=24.0,
+        crop_megapixels=0.35, feather_px=12, grow_px=6, auto_expand=1.45,
+        video_shift=12.0, audio_shift=3.0, attention="spark", accel_mode="ref_cache_auto",
+        sigmas=None, runtime_cfg=None,
+    ):
+        rt = runtime_cfg or {}
+        spark_val, _step_cache, _thresh, ref_cache = _resolve_accel(attention, accel_mode, rt)
+        return execute_facefix(
+            images,
+            model=model, clip=clip, video_vae_obj=video_vae, audio_vae_obj=audio_vae,
+            ref_face=ref_face, face_mask=face_mask, audio=audio, prompt=prompt,
+            sampler=sampler, scheduler=scheduler, custom_sigmas=sigmas,
+            steps=int(steps), cfg_scale=float(cfg), denoise=float(denoise),
+            feather_px=int(feather_px), grow_px=int(grow_px),
+            crop_megapixels=float(crop_megapixels), auto_expand=float(auto_expand),
+            frame_rate=float(frame_rate or 24.0),
+            video_shift=float(video_shift), audio_shift=float(audio_shift),
+            spark=spark_val, ref_cache=ref_cache,
+            vram_budget=rt.get("vram_budget", "auto"),
+            seed=int(seed),
             quant=tuple(rt.get("quant") or ()),
         )

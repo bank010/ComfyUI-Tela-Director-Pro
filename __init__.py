@@ -7,6 +7,7 @@ import logging
 from .io_lib.comfy_bridge import install_lora_tracker_hook
 from .nodes.director_nodes import (
     TelaProDirector,
+    TelaProFaceFix,
     TelaProImageToVideo,
     TelaProReferenceToVideo,
     TelaProShotGroup,
@@ -39,6 +40,7 @@ NODE_CLASS_MAPPINGS = {
     "TelaProReferenceToVideo": TelaProReferenceToVideo,
     "TelaProShotGroup": TelaProShotGroup,
     "TelaProDirector": TelaProDirector,
+    "TelaProFaceFix": TelaProFaceFix,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -50,6 +52,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "TelaProReferenceToVideo": "Tela Pro Ref2V (参考生视频)",
     "TelaProShotGroup": "Tela Pro Shot Group (分段积木)",
     "TelaProDirector": "Tela Pro Director (多段导演台)",
+    "TelaProFaceFix": "Tela Pro FaceFix (视频人脸修复)",
 }
 
 WEB_DIRECTORY = "./js"
