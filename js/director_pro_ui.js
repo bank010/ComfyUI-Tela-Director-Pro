@@ -419,7 +419,8 @@ function hideTimelineWidget(widget) {
     widget.hidden = true;
     if (!widget.options) widget.options = {};
     widget.options.hidden = true;
-    widget.type = "converted-widget";
+    // IMPORTANT: Keep widget.type intact (do NOT change to "converted-widget") so ComfyUI loadApiJson()
+    // ("Load workflow in new tab" from History) still populates widget.value instead of skipping it!
     widget.computeSize = () => [0, 0];
     widget.computeLayoutSize = () => ({ minHeight: 0, maxHeight: 0, minWidth: 0 });
     if (widget.element) widget.element.style.display = "none";
@@ -599,11 +600,36 @@ function attachDirectorUI(node) {
         if (v.includes("i2v")) return "i2v";
         return "ref2v";
     };
+    // Keep state synced whenever external callers (like app.loadApiJson) write timelineWidget.value or fpsWidget.value directly
+    if (!timelineWidget._telaProValHooked) {
+        const desc = Object.getOwnPropertyDescriptor(timelineWidget, "value") ||
+            Object.getOwnPropertyDescriptor(Object.getPrototypeOf(timelineWidget), "value");
+        if (desc && desc.get && desc.set && desc.configurable) {
+            timelineWidget._telaProValHooked = true;
+            Object.defineProperty(timelineWidget, "value", {
+                configurable: true,
+                enumerable: desc.enumerable,
+                get() { return desc.get.call(this); },
+                set(v) {
+                    desc.set.call(this, v);
+                    if (!node._telaProInternalWrite && typeof v === "string" && v.trim()) {
+                        state = parseState(v);
+                        renderUI();
+                    }
+                },
+            });
+        }
+    }
     const syncToWidget = () => {
         const fpsVal = getFps();
         state.frameRate = fpsVal;
-        if (fpsWidget) fpsWidget.value = fpsVal;
-        timelineWidget.value = JSON.stringify(state);
+        node._telaProInternalWrite = true;
+        try {
+            if (fpsWidget) fpsWidget.value = fpsVal;
+            timelineWidget.value = JSON.stringify(state);
+        } finally {
+            node._telaProInternalWrite = false;
+        }
         node.setDirtyCanvas?.(true, true);
     };
     const isShotGroupsConnected = () => Boolean((node.inputs || []).find((i) => i.name === "shot_groups")?.link != null);
@@ -1102,10 +1128,37 @@ function attachDirectorUI(node) {
         } else {
             state = stateFromWidget;
         }
+        _lastSeenTlVal = String(timelineWidget.value || "");
+        state = parseState(_lastSeenTlVal);
         node._telaProReloaded = true;
         renderUI();
     };
+    // Also detect loadApiJson writes even when widget.value was non-configurable (ComfyUI 1.61+ DOM widget getter/setter)
+    let _lastSeenTlVal = String(timelineWidget.value || "");
+    const checkExternalReload = () => {
+        const cur = String(timelineWidget.value || "");
+        if (cur && cur !== _lastSeenTlVal && !node._telaProInternalWrite) {
+            _lastSeenTlVal = cur;
+            state = parseState(cur);
+            renderUI();
+        }
+    };
+    const origSync = syncToWidget;
+    const wrappedSync = () => {
+        origSync();
+        _lastSeenTlVal = String(timelineWidget.value || "");
+    };
     node._telaProRender = renderUI;
+    node._telaProSync = wrappedSync;
+    node._telaProCheckExternal = checkExternalReload;
+
+    const onAdded = node.onAdded;
+    node.onAdded = function () {
+        const res = onAdded ? onAdded.apply(this, arguments) : undefined;
+        setTimeout(checkExternalReload, 50);
+        setTimeout(checkExternalReload, 250);
+        return res;
+    };
 
     // Also flush any in-progress inputs right before queuePrompt serializes the graph
     if (app.queuePrompt && !app._telaProQueuePatched) {
@@ -1126,9 +1179,19 @@ function attachDirectorUI(node) {
         syncToWidget();
     };
 
-    syncToWidget();
+    if (!timelineWidget.value || !String(timelineWidget.value).trim()) {
+        syncToWidget();
+    } else {
+        state = parseState(timelineWidget.value);
+    }
     renderUI();
-    setTimeout(measureAndFit, 120);
+    setTimeout(() => {
+        if (timelineWidget.value && String(timelineWidget.value).trim()) {
+            state = parseState(timelineWidget.value);
+            renderUI();
+        }
+        measureAndFit();
+    }, 120);
 }
 
 app.registerExtension({
