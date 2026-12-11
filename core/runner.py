@@ -114,140 +114,6 @@ def _compute_scheduler_knots(scheduler: str, sampler: str, steps: int, video_shi
     return ",".join(format(float(v), ".8g") for v in s.tolist())
 
 
-def _auto_split_long_swap_shot(shot: ShotSpec, max_seg_frames: int = 328) -> list[ShotSpec]:
-    """Automatically split a single long video shot (> max_seg_frames) into <=328f (17k+5) windows, remapping pins."""
-    if not (shot.swap_enabled and shot.task_type == "ref2v" and shot.frames > max_seg_frames):
-        return [shot]
-
-    avail_frames = shot.frames
-    if shot.video_inputs:
-        try:
-            vt, _ = extract_video_components(shot.video_inputs[0], target_fps=24.0, max_frames=None, start_frame=int(shot.source_offset or 0))
-            avail_frames = min(avail_frames, int(vt.shape[0]))
-        except Exception:
-            pass
-    elif shot.video_files:
-        try:
-            vt, _ = extract_video_components(resolve_input_media(shot.video_files[0]), target_fps=24.0, max_frames=None, start_frame=int(shot.source_offset or 0))
-            avail_frames = min(avail_frames, int(vt.shape[0]))
-        except Exception:
-            pass
-
-    if avail_frames <= max_seg_frames:
-        return [shot]
-
-    raw_pins = [p.strip() for p in (shot.pins or "").split(",") if p.strip()] if (shot.pins or "").strip() else []
-    n_t = len(shot.image_tensors)
-    n_f = len(shot.image_files)
-    total_imgs = sum(int(t.shape[0]) if hasattr(t, "shape") and t.ndim == 4 else 1 for t in shot.image_tensors) + n_f
-
-    out_shots: list[ShotSpec] = []
-    base_off = int(shot.source_offset or 0)
-    cursor = 0
-    while cursor < avail_frames:
-        remain = avail_frames - cursor
-        is_last = remain <= max_seg_frames
-        if is_last:
-            seg_f = ((remain - 5) // 17) * 17 + 5
-            if seg_f < 5:
-                break
-        else:
-            seg_f = max_seg_frames
-
-        seg_start = cursor
-        seg_end = cursor + seg_f - 1
-        if raw_pins and total_imgs > 0 and n_t == 1 and n_f == 0:
-            seg_pins_list: list[str] = []
-            keep_indices: list[int] = []
-            for idx in range(total_imgs):
-                tok = raw_pins[idx] if idx < len(raw_pins) else "none"
-                if tok.lower() in ("none", "off", "-1"):
-                    keep_indices.append(idx)
-                    seg_pins_list.append("none")
-                else:
-                    try:
-                        fidx = int(tok)
-                        if seg_start <= fidx <= seg_end:
-                            keep_indices.append(idx)
-                            seg_pins_list.append(str(fidx - seg_start))
-                    except ValueError:
-                        pass
-            if not keep_indices:
-                keep_indices = [0]
-                seg_pins_list = ["none"]
-            new_tensors = shot.image_tensors
-            if shot.image_tensors and hasattr(shot.image_tensors[0], "shape") and shot.image_tensors[0].ndim == 4:
-                t0 = shot.image_tensors[0]
-                new_tensors = (t0[keep_indices].contiguous(), *shot.image_tensors[1:])
-            new_files: tuple[str, ...] = ()
-            eff_pins = "" if all(p == "none" for p in seg_pins_list) else ",".join(seg_pins_list)
-        elif raw_pins:
-            keep_t: list = []
-            keep_f: list[str] = []
-            seg_pins_list = []
-            # Flatten batch image tensors if needed so 1 tensor with B=1 or B>1 maps 1-to-1 with pins
-            flat_tensors: list = []
-            for t in shot.image_tensors:
-                if t is None:
-                    continue
-                if hasattr(t, "shape") and t.ndim == 4 and t.shape[0] > 1:
-                    for bi in range(int(t.shape[0])):
-                        flat_tensors.append(t[bi:bi + 1].contiguous())
-                else:
-                    flat_tensors.append(t)
-            n_ft = len(flat_tensors)
-            for idx in range(n_ft + n_f):
-                tok = raw_pins[idx] if idx < len(raw_pins) else "none"
-                is_unpinned = tok.lower() in ("none", "off", "-1")
-                in_win = False
-                mapped = "none"
-                if is_unpinned:
-                    in_win = True
-                else:
-                    try:
-                        fidx = int(tok)
-                        if seg_start <= fidx <= seg_end:
-                            in_win = True
-                            mapped = str(fidx - seg_start)
-                    except ValueError:
-                        pass
-                if in_win:
-                    if idx < n_ft:
-                        keep_t.append(flat_tensors[idx])
-                    else:
-                        keep_f.append(shot.image_files[idx - n_ft])
-                    seg_pins_list.append(mapped)
-            if not keep_t and not keep_f:
-                if n_ft:
-                    keep_t.append(flat_tensors[0])
-                elif n_f:
-                    keep_f.append(shot.image_files[0])
-                seg_pins_list = ["none"]
-            new_tensors = tuple(keep_t)
-            new_files = tuple(keep_f)
-            eff_pins = "" if all(p == "none" for p in seg_pins_list) else ",".join(seg_pins_list)
-        else:
-            new_tensors = shot.image_tensors
-            new_files = shot.image_files
-            eff_pins = ""
-
-        out_shots.append(replace(
-            shot,
-            index=len(out_shots) + 1,
-            frames=seg_f,
-            source_offset=base_off + seg_start,
-            image_tensors=new_tensors,
-            image_files=new_files,
-            pins=eff_pins,
-            duration_sec=None,
-        ))
-        cursor += seg_f
-        if is_last:
-            break
-
-    return out_shots or [shot]
-
-
 def _materialize_shot_media(
     shot: ShotSpec,
     layout: TimelineLayout,
@@ -419,22 +285,10 @@ def _materialize_shot_media(
         if not audio_npy and not has_single_guide_audio:
             eff_audio_mode = "generate"
 
-    # Format pins strictly to match sheet_paths count; if user supplied more pins than sheets
-    # (e.g. from unsplit short video or leftover tokens), align cleanly without crashing C ABI.
+    # Format pins strictly to match sheet_paths count if user gave a single index like "0"
     pins_str = (shot.pins or "").strip() if shot.swap_enabled else ""
-    if pins_str and len(sheet_paths) > 0:
-        if len(sheet_paths) > 1 and "," not in pins_str and " " not in pins_str:
-            pins_str = ",".join(["none"] * (len(sheet_paths) - 1) + [pins_str])
-        else:
-            parts_p = [p.strip() for p in pins_str.replace(" ", ",").split(",") if p.strip()]
-            if len(parts_p) > len(sheet_paths):
-                parts_p = parts_p[:len(sheet_paths)]
-            elif len(parts_p) < len(sheet_paths):
-                parts_p.extend(["none"] * (len(sheet_paths) - len(parts_p)))
-            if all(p.lower() in ("none", "off", "-1") for p in parts_p):
-                pins_str = ""
-            else:
-                pins_str = ",".join(parts_p)
+    if pins_str and len(sheet_paths) > 1 and "," not in pins_str and " " not in pins_str:
+        pins_str = ",".join(["none"] * (len(sheet_paths) - 1) + [pins_str])
 
     return {
         "index": shot.index,
@@ -559,11 +413,6 @@ def execute_shots(
     env = subprocess_env(exe, extra_bin_dirs=(shim_dir,) if shim_dir else ())
 
     try:
-        expanded_shots: list[ShotSpec] = []
-        for s in shots:
-            expanded_shots.extend(_auto_split_long_swap_shot(s))
-        shots = [replace(s, index=i) for i, s in enumerate(expanded_shots, start=1)]
-
         knots_csv = _compute_scheduler_knots(scheduler, sampler, int(steps), float(video_shift), custom_sigmas=custom_sigmas)
         sequential_continuity = continuity in ("last_frame", "tail_guide") and len(shots) > 1
         images_out: list[torch.Tensor] = []

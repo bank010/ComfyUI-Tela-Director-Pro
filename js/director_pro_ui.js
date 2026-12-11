@@ -600,7 +600,18 @@ function attachDirectorUI(node) {
         if (v.includes("i2v")) return "i2v";
         return "ref2v";
     };
-    // Keep state synced whenever external callers (like app.loadApiJson) write timelineWidget.value or fpsWidget.value directly
+    // Keep state synced whenever external callers (like app.loadApiJson) write timelineWidget.value or callback directly
+    const origTlCb = timelineWidget.callback;
+    timelineWidget.callback = function (v) {
+        const res = origTlCb ? origTlCb.apply(this, arguments) : undefined;
+        if (!node._telaProInternalWrite && typeof v === "string" && v.trim()) {
+            _lastSeenTlVal = v;
+            state = parseState(v);
+            node._telaProReloaded = true;
+            renderUI();
+        }
+        return res;
+    };
     if (!timelineWidget._telaProValHooked) {
         const desc = Object.getOwnPropertyDescriptor(timelineWidget, "value") ||
             Object.getOwnPropertyDescriptor(Object.getPrototypeOf(timelineWidget), "value");
@@ -613,7 +624,9 @@ function attachDirectorUI(node) {
                 set(v) {
                     desc.set.call(this, v);
                     if (!node._telaProInternalWrite && typeof v === "string" && v.trim()) {
+                        _lastSeenTlVal = v;
                         state = parseState(v);
+                        node._telaProReloaded = true;
                         renderUI();
                     }
                 },
@@ -1196,6 +1209,15 @@ function attachDirectorUI(node) {
 
 app.registerExtension({
     name: "TelaDirectorPro.UI",
+    async afterConfigureGraph() {
+        const g = app.graph;
+        for (const n of g?._nodes || g?.nodes || []) {
+            if (n?.comfyClass === "TelaProDirector" || n?.type === "TelaProDirector") {
+                attachDirectorUI(n);
+                n._telaProReload?.();
+            }
+        }
+    },
     async loadedGraphNode(node) {
         if (node?.comfyClass === "TelaProDirector" || node?.type === "TelaProDirector") {
             attachDirectorUI(node);

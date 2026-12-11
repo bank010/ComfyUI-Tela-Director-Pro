@@ -62,6 +62,12 @@ def snap_canvas(value: int, multiple: int = 32) -> int:
     return max(multiple, int(round(int(value) / multiple)) * multiple)
 
 
+def snap_frames(frames: int, *, min_frames: int = MIN_FRAMES) -> int:
+    req = max(min_frames, min(MAX_FRAMES, int(frames)))
+    n = max(0, int(round((req - 5) / 17)))
+    return max(min_frames, min(MAX_FRAMES, 17 * n + 5))
+
+
 def frames_for_seconds(seconds: float, fps: float = FPS, *, min_frames: int = MIN_FRAMES) -> int:
     s = float(seconds)
     if not math.isfinite(s) or s <= 0:
