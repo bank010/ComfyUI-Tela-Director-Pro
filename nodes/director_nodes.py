@@ -539,7 +539,7 @@ class TelaProFaceFix:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "model": ("MODEL", {"tooltip": "UNETLoader（FaceFix 必须用 Ref2VA 权重 + 4步/6步加速 LoRA，不能用 viggle-remake-swap）。"}),
+                "model": ("MODEL", {"tooltip": "UNETLoader：可直接共用 viggle-remake-swap-nvfp4（steps=6 / simple），也支持 Ref2VA + 4步/6步 LoRA。"}),
                 "clip": ("CLIP", {"tooltip": _COMMON_MODEL_TOOLTIPS["clip"]}),
                 "video_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["video_vae"]}),
                 "audio_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["audio_vae"]}),
