@@ -200,7 +200,10 @@ def _materialize_shot_media(
             if len(guides_payload) >= 3:
                 break
             vpath = resolve_input_media(vfn)
-            vt, va = extract_video_components(vpath, target_fps=24.0, max_frames=shot.frames)
+            start_f = int(shot.source_offset or 0)
+            vt, va = extract_video_components(vpath, target_fps=24.0, max_frames=shot.frames, start_frame=start_f)
+            if vt.shape[0] == 0 and start_f > 0:
+                vt, va = extract_video_components(vpath, target_fps=24.0, max_frames=shot.frames, start_frame=0)
             if shot.swap_enabled and vt.shape[0] < shot.frames:
                 max_valid = ((int(vt.shape[0]) - 5) // 17) * 17 + 5
                 if max_valid >= 5:
@@ -210,7 +213,7 @@ def _materialize_shot_media(
                         from ..io_lib.media_io import slice_audio_for_frames
                         va = slice_audio_for_frames(va, 0, max_valid, 24.0)
                 else:
-                    raise ValueError(f"参考视频「{vfn}」太短（只有 {vt.shape[0]} 帧），至少需要 5 帧。")
+                    raise ValueError(f"参考视频「{vfn}」剩余长度太短（只有 {vt.shape[0]} 帧），至少需要 5 帧。")
             idx = len(guides_payload) + 1
             gp = seg_dir / f"video_{idx}.npy"
             np.save(gp, tensor_to_uint8_rgb(vt), allow_pickle=False)
@@ -496,8 +499,10 @@ def execute_shots(
             return results
 
         if not sequential_continuity:
-            payloads = [
-                _materialize_shot_media(
+            payloads = []
+            running_cursor = 0
+            for s in shots:
+                p = _materialize_shot_media(
                     s, layout, work_dir,
                     extra_ref_images=shared_images,
                     extra_ref_videos=shared_videos,
@@ -505,8 +510,10 @@ def execute_shots(
                     audio_mode=audio_mode,
                     seed=seed, sampler=sampler, steps=steps, cfg_scale=cfg_scale, ref_cache=ref_cache, knots=knots_csv,
                 )
-                for s in shots
-            ]
+                payloads.append(p)
+                running_cursor += int(p["frames"])
+            # If user set multiple segments referencing the SAME video file with source_offset=0 (or default cumulative cursor),
+            # parse_timeline_data already populated shot.source_offset cumulatively (0, f1, f1+f2...).
             batch_res = run_worker_batch(payloads, "all")
             for shot, seg, res in zip(shots, payloads, batch_res):
                 actual_f = int(res["frames"].shape[0])
@@ -634,11 +641,50 @@ def execute_facefix(
     f_in = int(images.shape[0])
     if f_in < 5:
         raise ValueError(f"视频人脸修复至少需要 5 帧，当前只有 {f_in} 帧。")
+
+    out_w = snap_canvas(int(images.shape[2]))
+    out_h = snap_canvas(int(images.shape[1]))
+    # Auto-chunk long videos (> 450 frames) into <= 396-frame (17*23+5) windows so Spark FaceFix never exceeds VRAM/RAM
+    max_chunk_f = 396  # 17 * 23 + 5 (~16.5s)
+    if f_in > 450:
+        chunk_imgs: list[torch.Tensor] = []
+        chunk_reports: list[str] = []
+        offset = 0
+        idx = 1
+        while offset < f_in:
+            remain = f_in - offset
+            take = remain if remain <= max_chunk_f else max_chunk_f
+            # Keep tail chunk >= 5 frames by pulling back if needed
+            if 0 < remain - max_chunk_f < 5:
+                take = remain
+            if take > 450:
+                take = 396
+            sub_imgs = images[offset:offset + take].contiguous()
+            sub_mask = face_mask[offset:offset + take] if face_mask is not None and face_mask.shape[0] >= offset + take else face_mask
+            res_imgs, _, _, _, _, rep = execute_facefix(
+                sub_imgs,
+                model=model, clip=clip, video_vae_obj=video_vae_obj, audio_vae_obj=audio_vae_obj,
+                ref_face=ref_face, face_mask=sub_mask, audio=None, prompt=prompt,
+                sampler=sampler, scheduler=scheduler, custom_sigmas=custom_sigmas,
+                steps=steps, cfg_scale=cfg_scale, denoise=denoise,
+                feather_px=feather_px, grow_px=grow_px,
+                crop_megapixels=crop_megapixels, auto_expand=auto_expand,
+                frame_rate=frame_rate, video_shift=video_shift, audio_shift=audio_shift,
+                spark=spark, ref_cache=ref_cache, vram_budget=vram_budget,
+                seed=seed + idx - 1, quant=quant,
+            )
+            chunk_imgs.append(res_imgs)
+            chunk_reports.append(f"Chunk {idx} ({offset}..{offset + take}): {rep}")
+            offset += take
+            idx += 1
+        all_out = torch.cat(chunk_imgs, dim=0).contiguous()
+        out_audio = audio if audio is not None else join_audios([None], [int(all_out.shape[0])], fps=float(frame_rate))
+        out_latent = {"samples": torch.zeros((1, 24, 1, out_h // 16, out_w // 16))}
+        return all_out, out_audio, out_latent, float(frame_rate), int(all_out.shape[0]), "\n".join(chunk_reports)
+
     valid_f = ((f_in - 5) // 17) * 17 + 5
     src_frames = images[:valid_f].contiguous()
     h, w = int(src_frames.shape[1]), int(src_frames.shape[2])
-    out_w = snap_canvas(w)
-    out_h = snap_canvas(h)
 
     base_tmp = _choose_work_root()
     work_dir = Path(tempfile.mkdtemp(prefix="tela-pro-ff-", dir=base_tmp))
@@ -655,7 +701,13 @@ def execute_facefix(
         if face_mask is not None:
             mask_u8 = mask_tensor_to_uint8_rgb(face_mask, target_frames=valid_f, height=h, width=w)
         else:
-            mask_u8 = detect_face_mask_video(src_frames, expand_scale=float(auto_expand))
+            try:
+                mask_u8 = detect_face_mask_video(src_frames, expand_scale=float(auto_expand))
+            except ValueError:
+                # No clear face in this chunk: return chunk unmodified without failing the whole long video
+                out_audio = audio if audio is not None else join_audios([None], [f_in], fps=float(frame_rate))
+                out_latent = {"samples": torch.zeros((1, 24, 1, out_h // 16, out_w // 16))}
+                return images.detach().cpu().float(), out_audio, out_latent, float(frame_rate), f_in, f"Tela Pro FaceFix | skipped {f_in}f (no face detected)"
         mask_mp4 = work_dir / "face_mask.mp4"
         write_mp4_from_uint8(mask_u8, 24.0, mask_mp4, audio=None)
         mask_spec = f"{mask_mp4}"
