@@ -49,8 +49,6 @@ def _build_options(cfg: dict, seg: dict) -> list[str]:
     opts = [
         f"checkpoint={cfg['checkpoint']}",
         f"text-encoder={cfg['text_encoder']}",
-        f"video-vae={cfg['video_vae']}",
-        f"video-vae-decode={cfg['video_vae']}",
         f"tokenizer={cfg['tokenizer']}",
         f"vram-budget={cfg['vram_budget']}",
         f"sampler={eff_sampler}",
@@ -59,6 +57,9 @@ def _build_options(cfg: dict, seg: dict) -> list[str]:
         "preview=off",
         "lora=none",
     ]
+    if cfg.get("video_vae"):
+        opts.append(f"video-vae={cfg['video_vae']}")
+        opts.append(f"video-vae-decode={cfg['video_vae']}")
     if cfg.get("audio_vae"):
         opts.append(f"audio-vae={cfg['audio_vae']}")
     if cfg.get("image_vae"):

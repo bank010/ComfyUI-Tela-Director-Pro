@@ -837,13 +837,22 @@ def execute_facefix(
             shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def _auto_find_video_vae() -> str:
+    for name in ("minimax_h3_video_vae_int8_convrot.safetensors", "minimax_h3_video_vae_fp16.safetensors"):
+        try:
+            p = resolve_model_path("vae", name)
+            if p.is_file():
+                return str(p)
+        except Exception:
+            continue
+    return ""
+
+
 def execute_image_render(
     *,
     model,
     clip,
-    video_vae_obj,
-    image_vae_obj=None,
-    audio_vae_obj=None,
+    vae_obj=None,
     width: int = 1024,
     height: int = 1024,
     prompt: str = "",
@@ -876,23 +885,29 @@ def execute_image_render(
     if clip_patcher is None:
         raise ValueError("CLIP 对象缺少 patcher，请使用 ComfyUI CLIPLoader(type=minimax)")
     te_path = _extract_path_from_patcher(clip_patcher, "CLIP (CLIPLoader)")
-    vvae_patcher = getattr(video_vae_obj, "patcher", None)
-    if vvae_patcher is None:
-        raise ValueError("video_vae 对象缺少 patcher，请使用 ComfyUI VAELoader")
-    vvae_path = _extract_path_from_patcher(vvae_patcher, "video_vae (VAELoader)")
     resolved_loras = list(getattr(model, "_tela_pro_loras", ()) or ())
 
     image_vae_val = "auto"
-    if image_vae_obj is not None:
-        ivae_patcher = getattr(image_vae_obj, "patcher", None)
-        if ivae_patcher is not None:
-            image_vae_val = str(_extract_path_from_patcher(ivae_patcher, "image_vae (VAELoader)"))
+    vvae_path = ""
+    if vae_obj is not None:
+        vae_patcher = getattr(vae_obj, "patcher", None)
+        if vae_patcher is None:
+            raise ValueError("vae 对象缺少 patcher，请使用 ComfyUI VAELoader")
+        vae_p = _extract_path_from_patcher(vae_patcher, "vae (VAELoader)")
+        if "video_vae" in vae_p.name.lower() or "vit3d" in vae_p.name.lower():
+            vvae_path = str(vae_p)
+        else:
+            image_vae_val = str(vae_p)
+
+    need_ref_enc = any(x is not None for x in ref_images) or canvas_image is not None
+    if need_ref_enc and not vvae_path:
+        vvae_path = _auto_find_video_vae()
+        if not vvae_path:
+            raise FileNotFoundError(
+                "接入参考图/画布编辑时，底层需要 models/vae/minimax_h3_video_vae_int8_convrot.safetensors（或 fp16）进行潜在空间编码（2D Image VAE 仅支持解码）。"
+            )
 
     avae_path = ""
-    if audio_vae_obj is not None:
-        avae_patcher = getattr(audio_vae_obj, "patcher", None)
-        if avae_patcher is not None:
-            avae_path = str(_extract_path_from_patcher(avae_patcher, "audio_vae (VAELoader)"))
 
     base_tmp = _choose_work_root()
     work_dir = Path(tempfile.mkdtemp(prefix="tela-pro-img-", dir=base_tmp))

@@ -630,17 +630,16 @@ class TelaProImage:
             "required": {
                 "model": ("MODEL", {"tooltip": "UNETLoader：推荐 minimax-h3-image-nvfp4 / int4（自动 6 步 PDD 加速）。"}),
                 "clip": ("CLIP", {"tooltip": _COMMON_MODEL_TOOLTIPS["clip"]}),
-                "video_vae": ("VAE", {"tooltip": "编码参考图与画布用（minimax_h3_video_vae_int8_convrot）。"}),
                 "width": ("INT", {"default": 1024, "min": 64, "max": 4736, "step": 32, "tooltip": "输出图像宽度（自动对齐为 32 的倍数，最高支持 4736 / 16MP）。"}),
                 "height": ("INT", {"default": 1024, "min": 64, "max": 4736, "step": 32, "tooltip": "输出图像高度（自动对齐为 32 的倍数）。"}),
                 "steps": ("INT", {"default": 0, "min": 0, "max": 50, "tooltip": "去噪步数：0=由模型自动选择官方 6 步 PDD 加速日程；手动填数字可覆盖（如 Ref2VA 底模填 25）。"}),
                 "cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 20.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["cfg"]}),
                 "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFFFFFFFFFF, "control_after_generate": True, "tooltip": _COMMON_PARAM_TOOLTIPS["seed"]}),
-                "prompt": ("STRING", {"default": "", "multiline": True, "tooltip": "图像提示词：用 <Picture 1>、<Picture 2> 引用下方接入的参考图。"}),
+                "prompt": ("STRING", {"default": "", "multiline": True, "tooltip": "图像提示词：用 <Picture 1>、<Picture 2> 引用下方接入的参考图（做人物替换关键帧时，建议把人物三视图接 picture_1，原视频帧接 picture_2）。"}),
             },
             "optional": {
-                "image_vae": ("VAE", {"tooltip": "2D Image VAE（ostris_h3_image_vae_fp16，消除大图拼块接缝；不接则自动在 models/vae 下查找）。"}),
-                "picture_1": ("IMAGE", {"tooltip": "第 1 张参考图 (<Picture 1>)，支持接单张或 Image Batch。"}),
+                "vae": ("VAE", {"tooltip": "2D Image VAE（ostris_h3_image_vae_fp16，负责高分图像解码，消除拼块接缝；不接则自动查找）。"}),
+                "picture_1": ("IMAGE", {"tooltip": "第 1 张参考图 (<Picture 1>)，支持接单张或 Image Batch（做人物替换关键帧时，建议把人物三视图接 picture_1，原视频帧接 picture_2）。"}),
                 "picture_2": ("IMAGE", {"tooltip": "第 2 张参考图 (<Picture 2>)。"}),
                 "picture_3": ("IMAGE", {"tooltip": "第 3 张参考图 (<Picture 3>)。"}),
                 "canvas_image": ("IMAGE", {"tooltip": "可选：底图画布（如从原视频抽取的一帧），配合 mask/denoise 做局部或整图编辑。"}),
@@ -653,9 +652,9 @@ class TelaProImage:
 
     def run(
         self,
-        model, clip, video_vae,
+        model, clip,
         width, height, steps, cfg, seed, prompt,
-        image_vae=None, picture_1=None, picture_2=None, picture_3=None,
+        vae=None, picture_1=None, picture_2=None, picture_3=None,
         canvas_image=None, mask=None, denoise=0.85,
         attention="spark", runtime_cfg=None,
     ):
@@ -663,7 +662,7 @@ class TelaProImage:
         spark_val = rt.get("spark") or ("on" if attention == "spark" else ("off" if attention == "dense" else "default"))
         refs = tuple(x for x in (picture_1, picture_2, picture_3) if x is not None)
         return execute_image_render(
-            model=model, clip=clip, video_vae_obj=video_vae, image_vae_obj=image_vae,
+            model=model, clip=clip, vae_obj=vae,
             width=int(width), height=int(height), prompt=prompt,
             ref_images=refs, canvas_image=canvas_image, mask_image=mask,
             denoise=float(denoise), sampler="euler", steps=int(steps), cfg=float(cfg),

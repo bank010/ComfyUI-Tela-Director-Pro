@@ -1,7 +1,7 @@
 {
-  "id": "1a367d9c-8eda-4a5d-833e-ecd0271a8827",
+  "id": "bf684209-a6d9-4d7d-b9dc-3bcb1930cd6a",
   "revision": 0,
-  "last_node_id": 19,
+  "last_node_id": 21,
   "last_link_id": 37,
   "nodes": [
     {
@@ -231,8 +231,6 @@
           "name": "VAE",
           "type": "VAE",
           "links": [
-            5,
-            10,
             19,
             28
           ]
@@ -281,8 +279,8 @@
           "name": "VAE",
           "type": "VAE",
           "links": [
-            6,
-            11
+            5,
+            10
           ]
         }
       ],
@@ -377,7 +375,7 @@
           "name": "IMAGE",
           "type": "IMAGE",
           "links": [
-            7
+            6
           ]
         },
         {
@@ -520,7 +518,7 @@
         82
       ],
       "flags": {},
-      "order": 11,
+      "order": 12,
       "mode": 0,
       "properties": {
         "cnr_id": "comfy-core",
@@ -581,7 +579,7 @@
       ],
       "size": [
         400,
-        460
+        440
       ],
       "flags": {},
       "order": 9,
@@ -601,12 +599,6 @@
           "name": "clip",
           "type": "CLIP",
           "link": 4
-        },
-        {
-          "localized_name": "video_vae",
-          "name": "video_vae",
-          "type": "VAE",
-          "link": 5
         },
         {
           "localized_name": "width",
@@ -663,18 +655,18 @@
           "link": null
         },
         {
-          "localized_name": "image_vae",
-          "name": "image_vae",
+          "localized_name": "vae",
+          "name": "vae",
           "shape": 7,
           "type": "VAE",
-          "link": 6
+          "link": 5
         },
         {
           "localized_name": "picture_1",
           "name": "picture_1",
           "shape": 7,
           "type": "IMAGE",
-          "link": 7
+          "link": 6
         },
         {
           "localized_name": "picture_2",
@@ -682,6 +674,253 @@
           "shape": 7,
           "type": "IMAGE",
           "link": null
+        },
+        {
+          "localized_name": "picture_3",
+          "name": "picture_3",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "localized_name": "canvas_image",
+          "name": "canvas_image",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "localized_name": "mask",
+          "name": "mask",
+          "shape": 7,
+          "type": "MASK",
+          "link": null
+        },
+        {
+          "localized_name": "denoise",
+          "name": "denoise",
+          "shape": 7,
+          "type": "FLOAT",
+          "widget": {
+            "name": "denoise"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "attention",
+          "name": "attention",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "attention"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "runtime_cfg",
+          "name": "runtime_cfg",
+          "shape": 7,
+          "type": "TELA_PRO_RUNTIME_CFG",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "image",
+          "name": "image",
+          "type": "IMAGE",
+          "links": [
+            7,
+            11,
+            14,
+            31
+          ]
+        },
+        {
+          "localized_name": "report",
+          "name": "report",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "widgets_values": [
+        1536,
+        1024,
+        0,
+        1,
+        42,
+        "randomize",
+        "Three-view full-body character turnaround sheet (front, side, back) on a clean neutral studio gray background showing the exact woman and outfit from <Picture 1>, crisp studio photography.",
+        0.85,
+        "spark"
+      ],
+      "widgets_values_named": {
+        "width": 1536,
+        "height": 1024,
+        "steps": 0,
+        "cfg": 1,
+        "seed": 42,
+        "control_after_generate": "randomize",
+        "prompt": "Three-view full-body character turnaround sheet (front, side, back) on a clean neutral studio gray background showing the exact woman and outfit from <Picture 1>, crisp studio photography.",
+        "denoise": 0.85,
+        "attention": "spark"
+      }
+    },
+    {
+      "id": 12,
+      "type": "SaveImage",
+      "pos": [
+        880,
+        40
+      ],
+      "size": [
+        270,
+        58
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.47.0",
+        "Node name for S&R": "SaveImage"
+      },
+      "inputs": [
+        {
+          "localized_name": "图片",
+          "name": "images",
+          "type": "IMAGE",
+          "link": 7
+        },
+        {
+          "localized_name": "文件名前缀",
+          "name": "filename_prefix",
+          "type": "STRING",
+          "widget": {
+            "name": "filename_prefix"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "images",
+          "name": "images",
+          "type": "IMAGE",
+          "links": null
+        }
+      ],
+      "widgets_values": [
+        "tela_pro/00_generated_sheet"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "tela_pro/00_generated_sheet"
+      }
+    },
+    {
+      "id": 13,
+      "type": "TelaProImage",
+      "pos": [
+        440,
+        520
+      ],
+      "size": [
+        400,
+        440
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "TelaProImage"
+      },
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 8
+        },
+        {
+          "localized_name": "clip",
+          "name": "clip",
+          "type": "CLIP",
+          "link": 9
+        },
+        {
+          "localized_name": "width",
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "height",
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "steps",
+          "name": "steps",
+          "type": "INT",
+          "widget": {
+            "name": "steps"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "cfg",
+          "name": "cfg",
+          "type": "FLOAT",
+          "widget": {
+            "name": "cfg"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "seed",
+          "name": "seed",
+          "type": "INT",
+          "widget": {
+            "name": "seed"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "prompt",
+          "name": "prompt",
+          "type": "STRING",
+          "widget": {
+            "name": "prompt"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "vae",
+          "name": "vae",
+          "shape": 7,
+          "type": "VAE",
+          "link": 10
+        },
+        {
+          "localized_name": "picture_1",
+          "name": "picture_1",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": 11
+        },
+        {
+          "localized_name": "picture_2",
+          "name": "picture_2",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": 12
         },
         {
           "localized_name": "picture_3",
@@ -739,206 +978,6 @@
           "type": "IMAGE",
           "links": [
             13,
-            14,
-            31
-          ]
-        },
-        {
-          "localized_name": "report",
-          "name": "report",
-          "type": "STRING",
-          "links": null
-        }
-      ],
-      "widgets_values": [
-        1536,
-        1024,
-        0,
-        1,
-        42,
-        "randomize",
-        "Three-view full-body character turnaround sheet (front, side, back) on a clean neutral studio gray background showing the exact person and outfit from <Picture 1>, crisp studio photography.",
-        0.85,
-        "spark"
-      ],
-      "widgets_values_named": {
-        "width": 1536,
-        "height": 1024,
-        "steps": 0,
-        "cfg": 1,
-        "seed": 42,
-        "control_after_generate": "randomize",
-        "prompt": "Three-view full-body character turnaround sheet (front, side, back) on a clean neutral studio gray background showing the exact person and outfit from <Picture 1>, crisp studio photography.",
-        "denoise": 0.85,
-        "attention": "spark"
-      }
-    },
-    {
-      "id": 12,
-      "type": "TelaProImage",
-      "pos": [
-        440,
-        520
-      ],
-      "size": [
-        400,
-        460
-      ],
-      "flags": {},
-      "order": 12,
-      "mode": 0,
-      "properties": {
-        "Node name for S&R": "TelaProImage"
-      },
-      "inputs": [
-        {
-          "localized_name": "model",
-          "name": "model",
-          "type": "MODEL",
-          "link": 8
-        },
-        {
-          "localized_name": "clip",
-          "name": "clip",
-          "type": "CLIP",
-          "link": 9
-        },
-        {
-          "localized_name": "video_vae",
-          "name": "video_vae",
-          "type": "VAE",
-          "link": 10
-        },
-        {
-          "localized_name": "width",
-          "name": "width",
-          "type": "INT",
-          "widget": {
-            "name": "width"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "height",
-          "name": "height",
-          "type": "INT",
-          "widget": {
-            "name": "height"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "steps",
-          "name": "steps",
-          "type": "INT",
-          "widget": {
-            "name": "steps"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "cfg",
-          "name": "cfg",
-          "type": "FLOAT",
-          "widget": {
-            "name": "cfg"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "seed",
-          "name": "seed",
-          "type": "INT",
-          "widget": {
-            "name": "seed"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "prompt",
-          "name": "prompt",
-          "type": "STRING",
-          "widget": {
-            "name": "prompt"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "image_vae",
-          "name": "image_vae",
-          "shape": 7,
-          "type": "VAE",
-          "link": 11
-        },
-        {
-          "localized_name": "picture_1",
-          "name": "picture_1",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": 12
-        },
-        {
-          "localized_name": "picture_2",
-          "name": "picture_2",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": 13
-        },
-        {
-          "localized_name": "picture_3",
-          "name": "picture_3",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": null
-        },
-        {
-          "localized_name": "canvas_image",
-          "name": "canvas_image",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": null
-        },
-        {
-          "localized_name": "mask",
-          "name": "mask",
-          "shape": 7,
-          "type": "MASK",
-          "link": null
-        },
-        {
-          "localized_name": "denoise",
-          "name": "denoise",
-          "shape": 7,
-          "type": "FLOAT",
-          "widget": {
-            "name": "denoise"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "attention",
-          "name": "attention",
-          "shape": 7,
-          "type": "COMBO",
-          "widget": {
-            "name": "attention"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "runtime_cfg",
-          "name": "runtime_cfg",
-          "shape": 7,
-          "type": "TELA_PRO_RUNTIME_CFG",
-          "link": null
-        }
-      ],
-      "outputs": [
-        {
-          "localized_name": "image",
-          "name": "image",
-          "type": "IMAGE",
-          "links": [
             15
           ]
         },
@@ -956,7 +995,7 @@
         1,
         42,
         "randomize",
-        "Full-body photograph of the woman from <Picture 2> standing on the sunlit park path from <Picture 1> in the exact same dancing pose and natural daylight, crisp 35mm photograph.",
+        "The woman from <Picture 1> with her slick-back brown bun hairstyle, white ribbed sleeveless top and khaki wide-leg trousers completely replaces the girl in <Picture 2>, keeping the exact pose, arm position, and sunlit park path background of <Picture 2>.",
         0.85,
         "spark"
       ],
@@ -967,24 +1006,75 @@
         "cfg": 1,
         "seed": 42,
         "control_after_generate": "randomize",
-        "prompt": "Full-body photograph of the woman from <Picture 2> standing on the sunlit park path from <Picture 1> in the exact same dancing pose and natural daylight, crisp 35mm photograph.",
+        "prompt": "The woman from <Picture 1> with her slick-back brown bun hairstyle, white ribbed sleeveless top and khaki wide-leg trousers completely replaces the girl in <Picture 2>, keeping the exact pose, arm position, and sunlit park path background of <Picture 2>.",
         "denoise": 0.85,
         "attention": "spark"
       }
     },
     {
-      "id": 13,
+      "id": 14,
+      "type": "SaveImage",
+      "pos": [
+        880,
+        520
+      ],
+      "size": [
+        270,
+        58
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.47.0",
+        "Node name for S&R": "SaveImage"
+      },
+      "inputs": [
+        {
+          "localized_name": "图片",
+          "name": "images",
+          "type": "IMAGE",
+          "link": 13
+        },
+        {
+          "localized_name": "文件名前缀",
+          "name": "filename_prefix",
+          "type": "STRING",
+          "widget": {
+            "name": "filename_prefix"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "images",
+          "name": "images",
+          "type": "IMAGE",
+          "links": null
+        }
+      ],
+      "widgets_values": [
+        "tela_pro/00_generated_kf0"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "tela_pro/00_generated_kf0"
+      }
+    },
+    {
+      "id": 15,
       "type": "TelaProShotGroup",
       "pos": [
         920,
-        420
+        820
       ],
       "size": [
         400,
         412
       ],
       "flags": {},
-      "order": 13,
+      "order": 15,
       "mode": 0,
       "properties": {
         "Node name for S&R": "TelaProShotGroup"
@@ -1159,7 +1249,7 @@
       }
     },
     {
-      "id": 14,
+      "id": 16,
       "type": "TelaProDirector",
       "pos": [
         1320,
@@ -1170,7 +1260,7 @@
         1264
       ],
       "flags": {},
-      "order": 14,
+      "order": 16,
       "mode": 0,
       "properties": {
         "Node name for S&R": "TelaProDirector"
@@ -1481,7 +1571,7 @@
       }
     },
     {
-      "id": 15,
+      "id": 17,
       "type": "CreateVideo",
       "pos": [
         2160,
@@ -1492,7 +1582,7 @@
         174
       ],
       "flags": {},
-      "order": 15,
+      "order": 17,
       "mode": 0,
       "properties": {
         "cnr_id": "comfy-core",
@@ -1589,7 +1679,7 @@
       }
     },
     {
-      "id": 16,
+      "id": 18,
       "type": "SaveVideo",
       "pos": [
         2440,
@@ -1600,7 +1690,7 @@
         106
       ],
       "flags": {},
-      "order": 17,
+      "order": 19,
       "mode": 0,
       "properties": {
         "cnr_id": "comfy-core",
@@ -1674,7 +1764,7 @@
       }
     },
     {
-      "id": 17,
+      "id": 19,
       "type": "TelaProFaceFix",
       "pos": [
         2160,
@@ -1685,7 +1775,7 @@
         652
       ],
       "flags": {},
-      "order": 16,
+      "order": 18,
       "mode": 0,
       "properties": {
         "Node name for S&R": "TelaProFaceFix"
@@ -1994,7 +2084,7 @@
       }
     },
     {
-      "id": 18,
+      "id": 20,
       "type": "CreateVideo",
       "pos": [
         2600,
@@ -2005,7 +2095,7 @@
         174
       ],
       "flags": {},
-      "order": 18,
+      "order": 20,
       "mode": 0,
       "properties": {
         "cnr_id": "comfy-core",
@@ -2102,7 +2192,7 @@
       }
     },
     {
-      "id": 19,
+      "id": 21,
       "type": "SaveVideo",
       "pos": [
         2880,
@@ -2222,33 +2312,33 @@
     ],
     [
       5,
-      4,
+      5,
       0,
       11,
-      2,
+      8,
       "VAE"
     ],
     [
       6,
-      5,
+      7,
       0,
       11,
       9,
-      "VAE"
+      "IMAGE"
     ],
     [
       7,
-      7,
-      0,
       11,
-      10,
+      0,
+      12,
+      0,
       "IMAGE"
     ],
     [
       8,
       1,
       0,
-      12,
+      13,
       0,
       "MODEL"
     ],
@@ -2256,55 +2346,55 @@
       9,
       3,
       0,
-      12,
+      13,
       1,
       "CLIP"
     ],
     [
       10,
-      4,
+      5,
       0,
-      12,
-      2,
+      13,
+      8,
       "VAE"
     ],
     [
       11,
-      5,
+      11,
       0,
-      12,
+      13,
       9,
-      "VAE"
+      "IMAGE"
     ],
     [
       12,
       10,
       0,
-      12,
+      13,
       10,
       "IMAGE"
     ],
     [
       13,
-      11,
+      13,
       0,
-      12,
-      11,
+      14,
+      0,
       "IMAGE"
     ],
     [
       14,
       11,
       0,
-      13,
+      15,
       3,
       "IMAGE"
     ],
     [
       15,
-      12,
-      0,
       13,
+      0,
+      15,
       4,
       "IMAGE"
     ],
@@ -2312,7 +2402,7 @@
       16,
       8,
       0,
-      13,
+      15,
       7,
       "VIDEO"
     ],
@@ -2320,7 +2410,7 @@
       17,
       2,
       0,
-      14,
+      16,
       0,
       "MODEL"
     ],
@@ -2328,7 +2418,7 @@
       18,
       3,
       0,
-      14,
+      16,
       1,
       "CLIP"
     ],
@@ -2336,7 +2426,7 @@
       19,
       4,
       0,
-      14,
+      16,
       2,
       "VAE"
     ],
@@ -2344,47 +2434,47 @@
       20,
       6,
       0,
-      14,
+      16,
       3,
       "VAE"
     ],
     [
       21,
-      13,
+      15,
       0,
-      14,
+      16,
       13,
       "TELA_PRO_SHOT_GROUP"
     ],
     [
       22,
-      14,
+      16,
       0,
-      15,
+      17,
       0,
       "IMAGE"
     ],
     [
       23,
-      14,
+      16,
       3,
-      15,
+      17,
       1,
       "FLOAT"
     ],
     [
       24,
-      14,
+      16,
       1,
-      15,
+      17,
       2,
       "AUDIO"
     ],
     [
       25,
-      15,
+      17,
       0,
-      16,
+      18,
       0,
       "VIDEO"
     ],
@@ -2392,7 +2482,7 @@
       26,
       2,
       0,
-      17,
+      19,
       0,
       "MODEL"
     ],
@@ -2400,7 +2490,7 @@
       27,
       3,
       0,
-      17,
+      19,
       1,
       "CLIP"
     ],
@@ -2408,7 +2498,7 @@
       28,
       4,
       0,
-      17,
+      19,
       2,
       "VAE"
     ],
@@ -2416,15 +2506,15 @@
       29,
       6,
       0,
-      17,
+      19,
       3,
       "VAE"
     ],
     [
       30,
-      14,
+      16,
       0,
-      17,
+      19,
       4,
       "IMAGE"
     ],
@@ -2432,55 +2522,55 @@
       31,
       11,
       0,
-      17,
+      19,
       12,
       "IMAGE"
     ],
     [
       32,
-      14,
+      16,
       1,
-      17,
+      19,
       14,
       "AUDIO"
     ],
     [
       33,
-      14,
+      16,
       3,
-      17,
+      19,
       15,
       "FLOAT"
     ],
     [
       34,
-      17,
+      19,
       0,
-      18,
+      20,
       0,
       "IMAGE"
     ],
     [
       35,
-      17,
+      19,
       3,
-      18,
+      20,
       1,
       "FLOAT"
     ],
     [
       36,
-      17,
+      19,
       1,
-      18,
+      20,
       2,
       "AUDIO"
     ],
     [
       37,
-      18,
+      20,
       0,
-      19,
+      21,
       0,
       "VIDEO"
     ]
