@@ -114,20 +114,39 @@ def validate_frames(frames: int, *, min_frames: int = MIN_FRAMES) -> int:
     return f
 
 
-def _media_name(ref) -> str:
+def _media_name(ref, depth: int = 0) -> str:
+    """Use the uploaded input path before an older workflow's display filename."""
     if isinstance(ref, str):
-        return ref.strip()
-    if isinstance(ref, dict):
-        for k in ("imageFile", "videoFile", "audioFile", "fileName"):
-            v = str(ref.get(k) or "").strip()
-            if v:
-                return v
+        return ref.strip().replace("\\", "/")
+    if not isinstance(ref, dict) or depth > 3:
+        return ""
+    for key in ("imageFile", "videoFile", "audioFile"):
+        name = _media_name(ref.get(key), depth + 1)
+        if name:
+            return name
+    if ref.get("type") in ("output", "temp"):
+        return ""
+    for key in ("fileName", "filename", "file", "name"):
+        name = _media_name(ref.get(key), depth + 1)
+        if not name:
+            continue
+        folder = ref.get("subfolder")
+        folder = folder.strip().replace("\\", "/").rstrip("/") if isinstance(folder, str) else ""
+        if folder and "/" not in name:
+            name = f"{folder}/{name}"
+        # A new upload descriptor may only designate a file within input/.
+        if (name.startswith("/") or (name[0].isalpha() and name[1:2] == ":") or ".." in name.split("/")
+                or name.lower().endswith(("[output]", "[temp]")) or name == "[object Object]"):
+            return ""
+        return name
     return ""
 
 
 def _collect_names(refs, limit: int) -> tuple[str, ...]:
     out: list[str] = []
-    for ref in refs or []:
+    if not isinstance(refs, list):
+        refs = [refs]
+    for ref in refs:
         nm = _media_name(ref)
         if nm and nm not in out:
             out.append(nm)
@@ -181,12 +200,12 @@ def _timeline_pins(rows, images: tuple[str, ...], frames: int, index: int) -> tu
         frame = row.get("frame")
         if frame in (None, "") or (type(frame) is int and frame == -1):
             continue
-        image = row.get("image")
-        if not isinstance(image, str) or image.strip() not in images:
+        image = _media_name(row.get("image"))
+        if image not in images:
             raise ValueError(f"第 {index} 段锁帧图片 {image} 不在当前有效参考图中，请检查公共图和本段参考图。")
         if type(frame) is not int or not 0 <= frame < frames:
             raise ValueError(f"第 {index} 段 {image} 的锁帧帧号应为 0–{frames - 1} 的整数。")
-        picture = images.index(image.strip()) + 1
+        picture = images.index(image) + 1
         if picture in pins or frame in pins.values():
             raise ValueError(f"第 {index} 段重复锁定图片或帧号，请检查 {image} 和第 {frame} 帧。")
         pins[picture] = frame
@@ -302,8 +321,8 @@ def parse_timeline_data(
             image_files=merged_imgs,
             video_files=merged_vids,
             audio_files=merged_auds,
-            first_frame_file=str(seg.get("firstFrame") or "").strip(),
-            last_frame_file=str(seg.get("lastFrame") or "").strip(),
+            first_frame_file=_media_name(seg.get("firstFrame")),
+            last_frame_file=_media_name(seg.get("lastFrame")),
             source_offset=offset,
         ))
         cursor += fcount

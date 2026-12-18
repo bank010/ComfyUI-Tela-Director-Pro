@@ -43,6 +43,48 @@ class TestTimelineOptions(unittest.TestCase):
         self.assertEqual(b.pins_for_images(1), "")
         self.assertEqual(b.keyframe_until, .9)
 
+    def test_legacy_media_and_single_values_preserve_pin_order(self):
+        common = {"index": 0, "imageFile": "common.png", "fileName": "original.png",
+                  "type": "input", "subfolder": "old"}
+        self.common.update(refs=common, refAudios="music.wav")
+        seg = dict(self.seg, refs=[{"fileName": "images/b.png"}, "common.png"],
+                   refVideos={"videoFile": "videos/walk.mp4", "subfolder": "old", "type": "output"},
+                   refAudios=[{"audioFile": "voice.wav", "fileName": "original.wav"}])
+        shot, = self.parse(seg)
+        self.assertEqual(shot.image_files, ("common.png", "images/b.png"))
+        self.assertEqual(shot.pins_for_images(2), "0,38")
+        self.assertEqual(shot.video_files, ("videos/walk.mp4",))
+        self.assertEqual(shot.audio_files, ("voice.wav", "music.wav"))
+
+    def test_input_descriptors_for_images_pins_and_endpoints(self):
+        image = {"type": "input", "subfolder": "images", "filename": "b.png"}
+        seg = dict(self.seg, refs=[{"imageFile": image}, {"name": "images\\b.png", "subfolder": "images"}],
+                   framePins=[{"image": image, "frame": 38}],
+                   firstFrame={"imageFile": "common.png"}, lastFrame=image)
+        shot, = self.parse(seg)
+        self.assertEqual(shot.image_files, ("common.png", "images/b.png"))
+        self.assertEqual(shot.pins_for_images(2), "none,38")
+        shot, = self.parse(seg, task_type="i2v")
+        self.assertEqual((shot.first_frame_file, shot.last_frame_file), ("common.png", "images/b.png"))
+
+    def test_invalid_media_values_do_not_become_paths(self):
+        refs = [None, {}, {"imageFile": 42}, {"imageFile": {}}, {"filename": "[object Object]"},
+                {"name": "pic.png", "subfolder": "../temp"}, {"filename": "C:\\other.png"},
+                {"filename": "/outside.png"}, {"filename": "pic.png [output]"}]
+        seg = dict(prompt="test", frames=39, refs=refs,
+                   refVideos={"filename": "v.mp4", "type": "output"}, refAudios=7,
+                   firstFrame={"imageFile": []}, lastFrame=False)
+        shot, = self.parse(seg)
+        self.assertEqual(shot.image_files, ("common.png",))
+        self.assertEqual((shot.video_files, shot.audio_files), ((), ()))
+        self.assertEqual((shot.first_frame_file, shot.last_frame_file), ("", ""))
+
+    def test_existing_explicit_paths_keep_comfy_annotations(self):
+        self.common["commonEnabled"] = False
+        seg = dict(prompt="test", frames=39, refs=["a.png [input]", {"imageFile": "b.png [output]"}])
+        shot, = self.parse(seg)
+        self.assertEqual(shot.image_files, ("a.png [input]", "b.png [output]"))
+
     def test_legacy_fallback_and_external_override(self):
         seg = dict(self.seg, swapEnabled=True, pins="4", framePins=[{}, None, {"frame": -1}])
         a, = self.parse(seg)

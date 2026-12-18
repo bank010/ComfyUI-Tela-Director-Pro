@@ -290,7 +290,7 @@ async function fetchMediaList(kind) {
     const resp = await api.fetchApi(`/tela_pro/list_media?kind=${encodeURIComponent(kind)}`);
     if (!resp.ok) return [];
     const data = await resp.json();
-    return data.items || [];
+    return Array.isArray(data.items) ? data.items.map(item => mediaName(item)).filter(Boolean) : [];
 }
 
 async function uploadMediaFile(file) {
@@ -299,7 +299,9 @@ async function uploadMediaFile(file) {
     const resp = await api.fetchApi("/tela_pro/upload_media", { method: "POST", body });
     if (!resp.ok) throw new Error(`Upload failed: ${resp.status}`);
     const data = await resp.json();
-    return data.file;
+    const name = mediaName(data.file ?? data);
+    if (!name) throw new Error("Upload returned no media filename.");
+    return name;
 }
 
 function openMediaPicker(kind, t, onSelect) {
@@ -410,27 +412,60 @@ function defaultState() {
     };
 }
 
+// Old Director timelines store both the uploaded path and an unrelated display name.
+// Read a path for previews and pins without replacing the original record on save.
+function mediaName(ref, depth = 0) {
+    if (typeof ref === "string") return ref.trim().replaceAll("\\", "/");
+    if (!ref || typeof ref !== "object" || depth > 3) return "";
+    for (const key of ["imageFile", "videoFile", "audioFile"]) {
+        const path = mediaName(ref[key], depth + 1);
+        if (path) return path;
+    }
+    if (ref.type === "output" || ref.type === "temp") return "";
+    for (const key of ["fileName", "filename", "file", "name"]) {
+        const name = mediaName(ref[key], depth + 1);
+        if (!name) continue;
+        const folder = typeof ref.subfolder === "string" ? ref.subfolder.trim().replaceAll("\\", "/").replace(/\/+$/, "") : "";
+        const path = folder && !name.includes("/") ? folder + "/" + name : name;
+        if (path === "[object Object]" || /^(?:\/|[a-z]:)|(?:^|\/)\.\.(?:\/|$)|\[(?:temp|output)\]$/i.test(path)) return "";
+        return path;
+    }
+    return "";
+}
+
+function mediaLists(block) {
+    const copy = { ...block };
+    for (const key of ["refs", "refVideos", "refAudios"]) {
+        const value = copy[key];
+        if (value != null && !Array.isArray(value)) copy[key] = value ? [value] : [];
+    }
+    return copy;
+}
+
 function parseState(raw) {
-    if (!raw || !raw.trim()) return defaultState();
+    if (!raw) return defaultState();
     try {
-        const obj = JSON.parse(raw);
-        if (Array.isArray(obj)) {
-            return { ...defaultState(), segments: obj.length ? obj : [defaultSegment()] };
-        }
-        if (obj && Array.isArray(obj.segments) && obj.segments.length > 0) {
+        const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+        const obj = Array.isArray(data) ? { segments: data } : data;
+        const workspace = obj?.batchWorkspaces?.r2v;
+        const segments = obj?.segments?.length ? obj.segments : workspace?.segments;
+        if (Array.isArray(segments) && segments.length) {
             const fps = Number(obj.frameRate || 24);
-            const segs = obj.segments.map((s) => {
+            const segs = segments.map((segment) => {
+                const s = mediaLists(segment);
                 if (s.seconds == null) {
-                    const sec = s.durationSec != null ? Number(s.durationSec) : (Number(s.frames || 73) / fps);
-                    return { ...s, seconds: Math.round(sec * 10) / 10 };
+                    s.seconds = s.durationSec != null ? Number(s.durationSec) :
+                        Number(s.frames || s.frameCount || s.length || 73) / fps;
                 }
                 return s;
             });
+            const global = mediaLists({ ...defaultState().global, ...obj.global, ...workspace?.globalCommon });
             return {
                 version: 1,
+                ...obj,
                 lang: obj.lang === "en" ? "en" : "zh",
                 frameRate: fps,
-                global: { ...defaultState().global, ...(obj.global || {}) },
+                global,
                 segments: segs,
             };
         }
@@ -462,7 +497,8 @@ function formatMediaDur(sec) {
     return `${m}:${String(r).padStart(2, "0")}`;
 }
 
-function makeSlot(label, value, kind, t, onChange) {
+function makeSlot(label, ref, kind, t, onChange) {
+    const value = mediaName(ref);
     const slot = document.createElement("div");
     slot.className = "tp-slot" + (value ? " filled" : "");
     if (value && kind === "image") {
@@ -604,14 +640,14 @@ function makeSlot(label, value, kind, t, onChange) {
 // Identify a pin by its media file. Removing an earlier picture must not move it.
 function segmentImages(common, seg) {
     const refs = [...(common.commonEnabled ? common.refs || [] : []), ...(seg.refs || [])];
-    const names = refs.map(v => typeof v === "string" ? v : v?.imageFile || v?.fileName);
+    const names = refs.map(ref => mediaName(ref));
     return [...new Set(names.filter(Boolean))].slice(0, 9);
 }
 
 function pruneRemovedPins(common, seg) {
     if (!seg.framePins?.length) return;
     const names = segmentImages(common, seg);
-    seg.framePins = seg.framePins.filter(pin => names.includes(pin?.image));
+    seg.framePins = seg.framePins.filter(pin => names.includes(mediaName(pin?.image)));
 }
 
 function element(tag, className, text) {
@@ -667,7 +703,7 @@ function pinPanel(seg, images, frameCount, t, save, redraw) {
         const row = element("div", "tp-pin-row");
         const label = element("span", "tp-field-name", t.picSlot(i+1) + " · " + image.split("/").pop());
         label.title = image;
-        const current = pins.find(p => p.image === image)?.frame;
+        const current = pins.find(p => mediaName(p.image) === image)?.frame;
         const field = element("input", "tp-input");
         field.type = "number";
         field.setAttribute("aria-label", t.picSlot(i+1) + " " + t.pinTitle);
@@ -675,7 +711,7 @@ function pinPanel(seg, images, frameCount, t, save, redraw) {
                                value: current >= 0 ? current : "" });
         fields.push(field);
         const apply = () => {
-            seg.framePins = (seg.framePins || []).filter(p => p && p.image !== image);
+            seg.framePins = (seg.framePins || []).filter(p => p && mediaName(p.image) !== image);
             if (field.value !== "") seg.framePins.push({ image, frame: field.valueAsNumber });
             validate();
             save();
@@ -782,6 +818,10 @@ function attachDirectorUI(node) {
     const syncToWidget = () => {
         const fpsVal = getFps();
         state.frameRate = fpsVal;
+        const workspace = state.batchWorkspaces?.r2v;
+        if (workspace?.globalCommon && Object.keys(workspace.globalCommon).length) {
+            workspace.globalCommon = state.global;
+        }
         node._telaProInternalWrite = true;
         try {
             if (fpsWidget) fpsWidget.value = fpsVal;
@@ -874,7 +914,7 @@ function attachDirectorUI(node) {
         const badge = document.createElement("span");
         badge.className = "tp-badge";
         badge.textContent = `${modeLabel} · ${enabledSegs.length}/${state.segments.length} · ${totalSec.toFixed(1)}s · ${fps}fps`;
-        leftBar.append(element("span", "tp-version", "Pro 0.3.2"), addBtn, delBtn, badge);
+        leftBar.append(element("span", "tp-version", "Pro 0.3.3"), addBtn, delBtn, badge);
 
         const rightBar = document.createElement("div");
         rightBar.className = "tp-toolbar-right";
@@ -952,8 +992,8 @@ function attachDirectorUI(node) {
             } else {
                 const describe = () => {
                     const np = segmentImages(state.global, seg).length;
-                    const nv = (seg.refVideos || []).filter(Boolean).length;
-                    const na = (seg.refAudios || []).filter(Boolean).length;
+                    const nv = (seg.refVideos || []).filter(ref => mediaName(ref)).length;
+                    const na = (seg.refAudios || []).filter(ref => mediaName(ref)).length;
                     const pins = !isPinsConnected() && seg.framePins?.length;
                     sub.textContent = `P${np} V${nv} A${na}`
                         + (pins ? ` · ${t.pinTitle} × ${pins}` : "") + (seg.swapEnabled && !isPinsConnected() ? " · Swap" : "");
@@ -1188,7 +1228,7 @@ function attachDirectorUI(node) {
                 leftCol.appendChild(kfSec);
             } else {
                 seg.refs = seg.refs || [];
-                const filledPics = seg.refs.filter(Boolean).length;
+                const filledPics = seg.refs.filter(ref => mediaName(ref)).length;
                 const showCount = filledPics > 3 || seg._showAllPics ? Math.min(9, Math.max(6, filledPics + 1)) : 3;
                 const imgSec = document.createElement("div");
                 imgSec.className = "tp-media-sec";
@@ -1230,7 +1270,7 @@ function attachDirectorUI(node) {
 
                 const vidSec = document.createElement("div");
                 vidSec.className = "tp-media-sec";
-                vidSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.refVids}</span><span>${seg.refVideos.filter(Boolean).length}/3</span></div>`;
+                vidSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.refVids}</span><span>${seg.refVideos.filter(ref => mediaName(ref)).length}/3</span></div>`;
                 const vidGrid = document.createElement("div");
                 vidGrid.className = "tp-slots";
                 for (let i = 0; i < 3; i++) {
@@ -1245,7 +1285,7 @@ function attachDirectorUI(node) {
 
                 const audSec = document.createElement("div");
                 audSec.className = "tp-media-sec";
-                audSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.refAuds}</span><span>${seg.refAudios.filter(Boolean).length}/3</span></div>`;
+                audSec.innerHTML = `<div class="tp-media-sec-title"><span>${t.refAuds}</span><span>${seg.refAudios.filter(ref => mediaName(ref)).length}/3</span></div>`;
                 const audGrid = document.createElement("div");
                 audGrid.className = "tp-slots";
                 for (let i = 0; i < 3; i++) {
