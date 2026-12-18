@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from .refmods import timeline_refmods
 from .upscale import validate_upscale
 from ..core.plan import (
     MAX_REF_IMAGES,
@@ -516,7 +515,7 @@ class TelaProDirector:
                 "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5, "tooltip": _COMMON_PARAM_TOOLTIPS["frame_rate"]}),
                 "sigmas": ("SIGMAS", {"tooltip": _COMMON_PARAM_TOOLTIPS["sigmas"]}),
                 "runtime_cfg": ("TELA_PRO_RUNTIME_CFG", {"tooltip": _COMMON_PARAM_TOOLTIPS["runtime_cfg"]}),
-                "refmods": ("TELA_PRO_REFMODS", {"tooltip": "全片共用 RefMod。各段时间轴或 Shot Group 的本段素材会追加在它之后。"}),
+                "refmods": ("TELA_PRO_REFMODS", {"tooltip": "兼容旧工作流已连接的全片 RefMod。"}),
             },
         }
 
@@ -581,7 +580,6 @@ class TelaProDirector:
                 default_keyframe_until=ku_val,
                 default_audio_mode="generate",
                 override_swap_from_external=has_external_pins,
-                resolve_refmods=timeline_refmods,
             )
 
         if refmods:

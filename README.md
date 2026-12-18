@@ -1,6 +1,6 @@
 # ComfyUI-Tela-Director-Pro
 
-**Pro 0.3.1** 对接 [Tela v0.5.24](https://github.com/sfumato-ai/tela/releases/tag/v0.5.24)。支持 MiniMax-H3 视频和图像、Viggle Remake 人物替换、Ideogram 4.6 图像生成与编辑。无需安装其他 Tela 插件。
+**Pro 0.3.2** 对接 [Tela v0.5.24](https://github.com/sfumato-ai/tela/releases/tag/v0.5.24)。支持 MiniMax-H3 视频和图像、Viggle Remake 人物替换、Ideogram 4.6 图像生成与编辑。无需安装其他 Tela 插件。
 
 ## 已有用户如何升级
 
@@ -10,23 +10,23 @@
 
 插件识别 Linux 的 `libtela.so` 和 Windows 的 `tela.dll`，也支持旧版 `libh3.so`、`h3.dll` 和 ABI v4/v5。旧工作流可沿用原配置。多路独立参考音频需要 ABI v5。旧运行时即使 ABI 相同，也不一定支持新功能。
 
-## 0.3.1 多段导演台
+## 0.3.2 多段导演台
 
-打开 **Tela Pro Director (多段导演台)**，选择 `ref2v`。面板左上角应显示 **Pro 0.3.1**。如果显示旧界面，请在重启 ComfyUI 后强制刷新页面。要直接使用时间轴，请断开 `shot_groups`，已连接的分段积木仍然优先。
+打开 **Tela Pro Director (多段导演台)**，选择 `ref2v`。面板左上角应显示 **Pro 0.3.2**。如果显示旧界面，请在重启 ComfyUI 后强制刷新页面。要直接使用时间轴，请断开 `shot_groups`，已连接的分段积木仍然优先。
 
-- **逐图锁帧** 在当前组的提示词下方。添加本组或公共参考图片后，点击“首帧”“尾帧”或输入帧号。点击“清除”恢复普通参考。锁帧绑定图片文件，帧号从本组第 0 帧起算。调整时长后请检查是否出现越界提示。外接 `pins_cfg` 时由外部控制。旧版换人工作流可继续使用原有的锁帧文本。
-- **本组 RefMod** 点击“+ 添加”选择文件并设置强度和副本数。可叠加多个文件。将新文件放入 `models/refmods/` 后，点击刷新按钮重载列表。导演台外接的 `refmods` 仍作用于全片。
+- **普通参考图** 直接上传图片，填写提示词和时长即可。时间轴不再加载旧版每组保存的 RefMod 文件。原先已接线的外部节点仍然有效。
+- **指定帧** 添加图片后，按需展开提示词下的“指定首帧、尾帧或中间帧”。选择“首帧”“尾帧”或输入帧号，点击“清除”恢复普通参考。帧号从本组第 0 帧起算。已有锁帧的组会自动展开。外接 `pins_cfg` 时由外部控制。
 - 第二组起可单独勾选**衔接上一组**。导演台的全局衔接方式需选择“上一段末帧”或“上一段尾部引导”。取消勾选后可独立生成该组。
 
 ## 参考素材与关键帧
 
 可直接打开 [RefMod 与逐图锁帧示例](example_workflows/tela_pro_refmod_pins.json)。把 Load Image 换成自己的首帧图，选择 Ref2VA 底模与对应的编码器、VAE。模板使用 73 帧、24 fps 和固定种子。首次可以将 RefMod 保持为 `none`，再选择一个文件对比结果。
 
-### 让多段视频共用参考素材
+### 通过独立节点复用预编码素材
 
 1. 将 [Tela RefMod](https://github.com/sfumato-ai/tela/blob/v0.5.24/docs/cli.md#reusable-latent-modules-tela-refmod--refmod) 预编码的图片、视频或声音文件放到 `ComfyUI/models/refmods/`，刷新模型列表。支持单份和组合包格式的 `.safetensors`。普通图片和视频仍接原有输入。
 2. 在 **Tela Pro RefMod** 中选文件。强度 `strength` 范围为 0–1，0 跳过该文件。`copies` 默认为 1，最多 10。更多副本会增加上下文和显存开销。多个文件可串接到下一个 RefMod 的 `previous`。选用 [MiniMaxH3Mod](https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod) 时，可将加载器的 `mods` 接入同名输入，沿用已选择的成员、强度和副本数。
-3. 将 `refmods` 接到 **Ref2V** 用于单段，或接到 **Director** 供所有片段共用。**Shot Group** 上的 RefMod 只追加到当前片段。相同素材重复连接会叠加。导演台任务选择 `ref2v`。Viggle Remake 可用视觉 RefMod 搭配一路引导视频。静音时引擎忽略声音参考。
+3. 将 `refmods` 接到 **Ref2V** 或 **Shot Group**，仅作用于当前片段。相同素材重复连接会叠加。导演台任务选择 `ref2v`。Viggle Remake 可用视觉 RefMod 搭配一路引导视频。静音时引擎忽略声音参考。
 
 ### 按参考图指定关键帧
 

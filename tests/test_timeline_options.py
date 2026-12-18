@@ -13,7 +13,6 @@ sys.modules[pkg.__name__] = pkg
 
 from tela_timeline_test.core.plan import parse_timeline_data
 from tela_timeline_test.core.refmods import RefMod
-from tela_timeline_test.nodes.refmods import timeline_refmods
 
 try:
     import torch
@@ -28,20 +27,12 @@ class TestTimelineOptions(unittest.TestCase):
         self.common = dict(commonEnabled=True, refs=["common.png"])
         self.seg = dict(prompt="one", frames=39, refs=["images/b.png", "common.png"],
                         framePins=[dict(image="images/b.png", frame=38), dict(image="common.png", frame=0)])
-        self.root = Path(__file__).resolve().parent
-        folders = types.SimpleNamespace(
-            get_filename_list=lambda key: ["mods/a.safetensors", "b.safetensors", "model.pt"],
-            get_full_path_or_raise=lambda key, name: str(self.root / name),
-        )
-        patcher = patch.dict(sys.modules, folder_paths=folders)
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def raw(self, *segments):
         return json.dumps({"global": self.common, "segments": segments})
 
     def parse(self, *segments, **kwargs):
-        return parse_timeline_data(self.raw(*segments), resolve_refmods=timeline_refmods, **kwargs)[0]
+        return parse_timeline_data(self.raw(*segments), **kwargs)[0]
 
     def test_named_pins_and_segment_defaults(self):
         a, b = self.parse(self.seg, dict(prompt="two", frames=22))
@@ -79,29 +70,29 @@ class TestTimelineOptions(unittest.TestCase):
         a, = self.parse(dict(bad, enabled=False), self.seg)
         self.assertEqual(a.index, 1)
 
-    def test_file_order_and_whitelist(self):
-        rows = [dict(file="none"), dict(file="missing", strength=0), dict(file=r"mods\a.safetensors"),
-                dict(file="b.safetensors", strength=.5, copies=2)]
-        a, b = self.parse(dict(self.seg, refMods=rows), self.seg)
-        self.assertEqual(a.refmods, (RefMod(self.root / "mods/a.safetensors", 1),
-                                     RefMod(self.root / "b.safetensors", .5, 2)))
-        self.assertFalse(b.refmods)
-        for row in (dict(file="../b.safetensors"), dict(file="model.pt"), dict(file="/tmp/b.safetensors"),
-                    dict(file="b.safetensors", strength=False), dict(file="b.safetensors", copies=11)):
-            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "第 2 段"):
-                self.parse(self.seg, dict(self.seg, refMods=[row]))
+    def test_legacy_panel_refmods_are_ignored_without_changing_shots(self):
+        first = dict(self.seg, continuity=False)
+        second = dict(self.seg, prompt="two", continuity=True)
+        old = dict(first, refMods=[dict(file="missing.safetensors", strength=.7, copies=1)])
+        shots = self.parse(old, dict(second, refMods="obsolete"))
+        self.assertEqual(shots, self.parse(first, second))
+        self.assertEqual([s.refmods for s in shots], [(), ()])
+        self.assertEqual([s.continuity for s in shots], [False, True])
+        self.assertEqual(shots[0].pins_for_images(2), "0,38")
 
     @unittest.skipIf(torch is None, "requires ComfyUI torch")
-    def test_director_appends_panel_files_to_global_and_honors_shot_groups(self):
+    def test_director_ignores_panel_files_and_honors_wired_inputs(self):
         params = dict(model=1, clip=2, video_vae=3, audio_vae=4, width=640, height=384,
                       sampler="euler", scheduler="default", steps=6, cfg=1, seed=42, task_type="ref2v")
-        raw = self.raw(dict(self.seg, refMods=[dict(file="b.safetensors")]), self.seg)
-        global_ref = RefMod(self.root / "shared.safetensors", .75)
-        with patch.object(nodes, "execute_shots") as run:
+        raw = self.raw(dict(self.seg, refMods=[dict(file="missing.safetensors")]), self.seg)
+        global_ref = RefMod(Path("shared.safetensors"), .75)
+        with patch.object(nodes, "execute_shots") as run, patch.dict(sys.modules, folder_paths=None):
             d = nodes.TelaProDirector()
+            d.run(**params, timeline_data=raw)
+            self.assertEqual([s.refmods for s in run.call_args.args[0]], [(), ()])
             d.run(**params, timeline_data=raw, refmods=(global_ref,))
             a, b = run.call_args.args[0]
-            self.assertEqual(a.refmods, (global_ref, RefMod(self.root / "b.safetensors", 1)))
+            self.assertEqual(a.refmods, (global_ref,))
             self.assertEqual(b.refmods, (global_ref,))
             self.assertEqual(a.pins_for_images(2), "0,38")
             groups, = nodes.TelaProShotGroup().pack(39, "wired")

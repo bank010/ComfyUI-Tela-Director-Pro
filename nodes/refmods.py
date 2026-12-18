@@ -28,28 +28,6 @@ def _path(selection: str) -> Path:
     return resolve_model_path("refmods", name)
 
 
-def timeline_refmods(rows: list, index: int) -> tuple[RefMod, ...]:
-    """Resolve only files exposed by the same model list as Tela Pro RefMod."""
-    entries = []
-    for i, row in enumerate(rows, 1):
-        if row is None:
-            continue
-        label = f"第 {index} 段第 {i} 个 RefMod"
-        if not isinstance(row, dict) or not isinstance(row.get("file", ""), str):
-            raise ValueError(f"{label} 需要指定文件名。")
-        name = row.get("file", "").strip()
-        if name in ("", "none"):
-            continue
-        strength = row.get("strength", 1.0)
-        if type(strength) in (int, float) and strength == 0:
-            continue
-        try:
-            entries.append(RefMod(_path(name), strength, row.get("copies", 1)))
-        except (ValueError, FileNotFoundError) as exc:
-            raise ValueError(f"{label} 无法加载。{exc}") from exc
-    return tuple(entries)
-
-
 class TelaProRefMod:
     CATEGORY = "TelaDirectorPro"
     DESCRIPTION = "将预编码的图片、视频或声音用于 Ref2V，无需锁帧。可串联多份素材，或接入 MiniMaxH3Mod 的 mods。"

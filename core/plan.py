@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 import json
 import math
@@ -209,7 +208,6 @@ def parse_timeline_data(
     default_keyframe_until: float = 0.9,
     default_audio_mode: str = "generate",
     override_swap_from_external: bool = False,
-    resolve_refmods: Callable[[list, int], tuple[RefMod, ...]] | None = None,
 ) -> tuple[list[ShotSpec], TimelineLayout]:
     text = (raw or "").strip()
     if not text:
@@ -268,15 +266,6 @@ def parse_timeline_data(
         merged_auds = tuple(dict.fromkeys([*seg_auds, *common_auds]))[:MAX_REF_AUDIOS]
         prompt = _merge_prompt(common_prompt, str(seg.get("prompt") or ""), global_prompt)
         offset = int(seg.get("sourceOffset") if seg.get("sourceOffset") is not None else cursor)
-        refmods = ()
-        if eff_task == "ref2v" and seg.get("refMods") is not None:
-            rows = seg["refMods"]
-            if not isinstance(rows, list):
-                raise ValueError(f"第 {position} 段 refMods 必须是数组。")
-            if rows:
-                if resolve_refmods is None:
-                    raise ValueError("请通过 Tela Pro Director 加载时间轴中的 RefMod。")
-                refmods = resolve_refmods(rows, position)
         frame_pins = default_frame_pins
         if override_swap_from_external:
             seg_swap = bool(default_swap_enabled)
@@ -308,7 +297,6 @@ def parse_timeline_data(
             swap_enabled=seg_swap,
             pins=seg_pins,
             frame_pins=frame_pins,
-            refmods=refmods,
             keyframe_until=seg_ku,
             audio_mode=seg_audio,
             image_files=merged_imgs,
