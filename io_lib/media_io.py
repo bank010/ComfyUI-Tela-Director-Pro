@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import wave
@@ -11,41 +12,19 @@ import wave
 import numpy as np
 import torch
 
-
-def find_ffmpeg() -> str:
-    exe = shutil.which("ffmpeg")
-    if exe:
-        return exe
-    try:
-        from imageio_ffmpeg import get_ffmpeg_exe
-        cand = get_ffmpeg_exe()
-        if cand and os.path.isfile(cand):
-            return cand
-    except Exception:
-        pass
-    raise FileNotFoundError("未找到 ffmpeg。请安装系统 ffmpeg 或 pip install imageio-ffmpeg。")
-
-
-def find_ffprobe() -> str | None:
-    exe = shutil.which("ffprobe")
-    if exe:
-        return exe
-    try:
-        ff = find_ffmpeg()
-        stem = "ffprobe.exe" if os.name == "nt" else "ffprobe"
-        cand = os.path.join(os.path.dirname(ff), stem)
-        if os.path.isfile(cand):
-            return cand
-    except Exception:
-        pass
-    return None
+from .media_tools import find_ffmpeg, find_ffprobe
 
 
 def ensure_ffmpeg_shim_dir(shim_dir: Path) -> str | None:
     """Create a shim folder with `ffmpeg` and `ffprobe` (pure Python fallback if system ffprobe is absent)."""
-    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
-        return None
     ffmpeg_bin = find_ffmpeg()
+    ffprobe_bin = find_ffprobe()
+    if not ffprobe_bin and os.name == "nt":
+        raise FileNotFoundError("当前首尾帧或画布编辑需要 ffprobe.exe。请安装完整 FFmpeg 并加入 PATH，或设置 TELA_FFPROBE。")
+    # Older Tela versions only search PATH, even when explicit overrides exist.
+    if (ffprobe_bin and Path(shutil.which("ffmpeg") or "") == Path(ffmpeg_bin)
+            and Path(shutil.which("ffprobe") or "") == Path(ffprobe_bin)):
+        return None
     shim_dir.mkdir(parents=True, exist_ok=True)
     dst_ffmpeg = shim_dir / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
     if not dst_ffmpeg.exists():
@@ -53,7 +32,6 @@ def ensure_ffmpeg_shim_dir(shim_dir: Path) -> str | None:
             dst_ffmpeg.symlink_to(ffmpeg_bin)
         except OSError:
             shutil.copy2(ffmpeg_bin, dst_ffmpeg)
-    ffprobe_bin = find_ffprobe()
     dst_ffprobe = shim_dir / ("ffprobe.exe" if os.name == "nt" else "ffprobe")
     if ffprobe_bin and not dst_ffprobe.exists():
         try:
@@ -64,7 +42,7 @@ def ensure_ffmpeg_shim_dir(shim_dir: Path) -> str | None:
         import sys
         shim_py = Path(__file__).resolve().with_name("ffprobe_shim.py")
         dst_ffprobe.write_text(
-            f"#!/bin/sh\nexport TELA_PRO_FFMPEG_BIN='{ffmpeg_bin}'\nexec '{sys.executable}' '{shim_py}' \"$@\"\n",
+            f"#!/bin/sh\nexport TELA_PRO_FFMPEG_BIN={shlex.quote(ffmpeg_bin)}\nexec {shlex.quote(sys.executable)} {shlex.quote(str(shim_py))} \"$@\"\n",
             encoding="utf-8",
         )
         dst_ffprobe.chmod(0o755)

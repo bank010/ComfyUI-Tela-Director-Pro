@@ -1,9 +1,10 @@
-"""Subprocess worker that runs Tela C ABI across segments via h3_open_ex / h3_set / h3_render."""
+"""Render segments with Tela's native C API (tela_* or legacy h3_*)."""
 
 from __future__ import annotations
 
 import ctypes as c
 import json
+import math
 from pathlib import Path
 import sys
 import traceback
@@ -30,6 +31,20 @@ def _encode_opt(option: str) -> bytes:
     return option.encode("utf-8")
 
 
+def _load_pcm(path: str) -> np.ndarray:
+    arr = np.load(path, mmap_mode="r", allow_pickle=False)
+    if arr.dtype != np.float32 or arr.ndim != 2 or arr.shape[1] not in (1, 2):
+        raise ValueError(f"Expected float32 PCM [samples, 1 or 2] in {path}, got {arr.dtype} {arr.shape}")
+    return np.ascontiguousarray(arr)
+
+
+def _load_rgb(path: str) -> np.ndarray:
+    arr = np.load(path, mmap_mode="r", allow_pickle=False)
+    if arr.dtype != np.uint8 or arr.ndim != 4 or arr.shape[3] != 3:
+        raise ValueError(f"Expected RGB24 [frames, height, width, 3] in {path}, got {arr.dtype} {arr.shape}")
+    return np.ascontiguousarray(arr)
+
+
 def _default_knots_for_sampler(sampler: str, swap_enabled: bool) -> str | None:
     if swap_enabled and sampler == "euler":
         return VIGGLE_SWAP_KNOTS
@@ -40,22 +55,16 @@ def _default_knots_for_sampler(sampler: str, swap_enabled: bool) -> str | None:
     return None
 
 
-def _build_options(cfg: dict, seg: dict) -> list[str]:
+def _h3_options(cfg: dict, seg: dict) -> list[str]:
     sampler = seg.get("sampler") or cfg["sampler"]
     eff_sampler = "lcm" if sampler == "pika_6" else ("euler" if sampler == "lightx2v_8" else sampler)
     steps = int(seg.get("steps") or cfg["steps"])
     swap_enabled = bool(seg.get("swap_enabled", False))
 
     opts = [
-        f"checkpoint={cfg['checkpoint']}",
-        f"text-encoder={cfg['text_encoder']}",
-        f"tokenizer={cfg['tokenizer']}",
-        f"vram-budget={cfg['vram_budget']}",
         f"sampler={eff_sampler}",
         f"shift={cfg.get('shift', '12/3')}",
         f"audio={seg.get('audio_mode', 'generate')}",
-        "preview=off",
-        "lora=none",
     ]
     if cfg.get("video_vae"):
         opts.append(f"video-vae={cfg['video_vae']}")
@@ -64,15 +73,16 @@ def _build_options(cfg: dict, seg: dict) -> list[str]:
         opts.append(f"audio-vae={cfg['audio_vae']}")
     if cfg.get("image_vae"):
         opts.append(f"image-vae={cfg['image_vae']}")
-    spark_val = cfg.get("spark", "on")
+    spark_val = seg.get("spark", cfg.get("spark", "on"))
     if spark_val in ("on", "off"):
         opts.append(f"spark={spark_val}")
-    if cfg.get("step_cache") and cfg["step_cache"] != "off":
-        opts.append(f"step-cache={cfg['step_cache']}")
-        if cfg.get("step_cache_thresh"):
+    if cfg.get("spectral", "off") != "off":
+        opts.append(f"spectral={cfg['spectral']}")
+    cache = cfg.get("step_cache")
+    if cache and cache != "off":
+        opts.append(f"step-cache={cache}")
+        if cache in ("tea", "taylor", "reuse+tea", "reuse+taylor") and cfg.get("step_cache_thresh"):
             opts.append(f"step-cache-thresh={float(cfg['step_cache_thresh']):g}")
-    for q in cfg.get("quant") or ():
-        opts.append(f"quant={q}")
 
     knots = seg.get("knots") or cfg.get("knots") or _default_knots_for_sampler(sampler, swap_enabled)
     if knots:
@@ -80,14 +90,47 @@ def _build_options(cfg: dict, seg: dict) -> list[str]:
     elif int(steps) > 0:
         opts.append(f"steps={steps}")
 
-    for lora_spec in cfg.get("loras") or ():
-        opts.append(f"lora={lora_spec}")
-
     # i2v keyframe anchors (FL2VA)
     if seg.get("first_frame"):
         opts.append(f"first-frame={seg['first_frame']}")
     if seg.get("last_frame"):
         opts.append(f"last-frame={seg['last_frame']}")
+
+    # Character swap switch (remake + optional pins)
+    if swap_enabled:
+        opts.append("remake=on")
+    if seg.get("pins"):
+        opts.append(f"pins={seg['pins']}")
+        opts.append(f"keyframe-until={float(seg.get('keyframe_until', 0.9)):g}")
+    if seg.get("ref_cache"):
+        opts.append(f"ref-cache={seg['ref_cache']}")
+    for spec in seg.get("refmods", ()):
+        opts.append(f"refmod={spec}")
+    return opts
+
+
+def _build_options(cfg: dict, seg: dict) -> list[str]:
+    opts = [
+        f"checkpoint={cfg['checkpoint']}",
+        f"text-encoder={cfg['text_encoder']}",
+        f"tokenizer={cfg['tokenizer']}",
+        f"vram-budget={cfg['vram_budget']}",
+        "preview=off",
+        "lora=none",
+    ]
+    if cfg.get("family") == "ideogram4":
+        opts.extend([
+            f"vae={cfg['vae']}",
+            f"snapback={cfg.get('snapback', 'on')}",
+            "sampler=euler",
+            f"steps={int(seg.get('steps') or cfg['steps'])}",
+        ])
+    else:
+        opts.extend(_h3_options(cfg, seg))
+    for q in cfg.get("quant") or ():
+        opts.append(f"quant={q}")
+    for lora_spec in cfg.get("loras") or ():
+        opts.append(f"lora={lora_spec}")
 
     # Localized canvas / mask / FaceFix crop-and-paste
     if seg.get("canvas"):
@@ -100,19 +143,50 @@ def _build_options(cfg: dict, seg: dict) -> list[str]:
         opts.append("facefix=on")
         opts.append("diff-diffusion=auto")
 
-    # Character swap switch (remake + optional pins)
-    if swap_enabled:
-        opts.append("remake=on")
-    if seg.get("pins"):
-        opts.append(f"pins={seg['pins']}")
-        opts.append(f"keyframe-until={float(seg.get('keyframe_until', 0.9)):g}")
-
-    if seg.get("ref_cache"):
-        opts.append(f"ref-cache={seg['ref_cache']}")
-
     for extra in seg.get("extra_options") or ():
         opts.append(str(extra))
     return opts
+
+
+def _engine_error(lib, engine, operation: str) -> RuntimeError:
+    err = lib.h3_error(engine)
+    detail = err.decode("utf-8", errors="replace") if err else "unknown error"
+    return RuntimeError(f"Tela {operation} failed: {detail}")
+
+
+def _save_output(lib, engine, out: Outputs, path: str) -> None:
+    # Native buffers belong to the engine. Save synchronously before set,
+    # render or free_vram can invalidate them, avoiding a second video copy.
+    if not out.frames or min(out.frame_count, out.height, out.width) <= 0:
+        raise RuntimeError("Tela returned no decoded RGB frames")
+    frames = np.ctypeslib.as_array(out.frames, shape=(out.frame_count, out.height, out.width, 3))
+    if out.audio_samples < 0 or (out.audio_samples and (not out.audio or out.audio_rate <= 0)):
+        raise RuntimeError("Tela returned invalid PCM data")
+    if out.audio_samples:
+        audio = np.ctypeslib.as_array(out.audio, shape=(out.audio_samples, 2))
+        audio_rate = out.audio_rate
+    else:
+        audio = np.zeros((0, 2), dtype=np.float32)
+        audio_rate = 32000
+
+    save_dict = {
+        "frames": frames,
+        "audio": audio,
+        "audio_rate": np.array(audio_rate, dtype=np.int32),
+        "encode_ms": np.array(out.encode_ms, dtype=np.float64),
+        "sample_ms": np.array(out.sample_ms, dtype=np.float64),
+        "decode_ms": np.array(out.decode_ms, dtype=np.float64),
+        "peak_bytes": np.array(out.peak_bytes, dtype=np.uint64),
+    }
+    if out.latent_floats:
+        spec = OutputSpec()
+        if lib.h3_get_output_spec(engine, c.byref(spec)):
+            raise _engine_error(lib, engine, "get_output_spec")
+        shape = (spec.latent_c, spec.latent_t, spec.latent_h, spec.latent_w)
+        if not out.latent or min(shape) <= 0 or math.prod(shape) != out.latent_floats:
+            raise RuntimeError(f"Tela returned invalid latent: shape={shape}, floats={out.latent_floats}")
+        save_dict["latent"] = np.ctypeslib.as_array(out.latent, shape=shape)
+    np.savez(path, **save_dict)
 
 
 def _run_job(manifest_path: Path) -> None:
@@ -149,27 +223,29 @@ def _run_job(manifest_path: Path) -> None:
         })
 
     engine = None
-    current_seg_idx = 0
+    current_seg_idx = 1
     try:
         segments = job["segments"]
         if not segments:
             raise ValueError("worker 收到空 segments")
+        if abi < 5 and any(seg.get("audio_refs") for seg in segments):
+            raise ValueError("多路音频参考需要 Tela ABI v5，请先升级运行时。")
 
         first_opts = [_encode_opt(o) for o in _build_options(job["engine"], segments[0])]
         c_first = (c.c_char_p * len(first_opts))(*first_opts)
-        engine = lib.h3_open_ex(c_first, len(first_opts), c.cast(on_progress, c.c_void_p), None)
+        engine = lib.h3_open_ex(c_first, len(first_opts), on_progress, None)
         if not engine:
-            err = lib.h3_error(None)
-            raise RuntimeError(err.decode("utf-8", errors="replace") if err else "h3_open_ex failed")
+            raise _engine_error(lib, None, "open_ex")
 
         for idx, seg in enumerate(segments):
             current_seg_idx = idx + 1
             if idx > 0:
-                seg_opts = [_encode_opt(o) for o in _build_options(job["engine"], seg)]
+                # Both APIs merge options into the previous state. Reapply a
+                # full snapshot so anchors, pins and remake stay segment-local.
+                seg_opts = [b"reset=on", *map(_encode_opt, _build_options(job["engine"], seg))]
                 c_seg = (c.c_char_p * len(seg_opts))(*seg_opts)
                 if lib.h3_set(engine, c_seg, len(seg_opts)):
-                    err = lib.h3_error(engine)
-                    raise RuntimeError(err.decode("utf-8", errors="replace") if err else "h3_set failed")
+                    raise _engine_error(lib, engine, "set")
 
             refs_rgb = []
             for img_path in seg.get("sheet_paths") or ():
@@ -191,12 +267,12 @@ def _run_job(manifest_path: Path) -> None:
             guide_audio_arrs = []
             c_guides_items = []
             for g_item in seg.get("guides") or ():
-                g_arr = np.load(g_item["npy"], mmap_mode="r", allow_pickle=False)
+                g_arr = _load_rgb(g_item["npy"])
                 guide_arrs.append(g_arr)
                 gf, gh, gw = g_arr.shape[:3]
                 g_mp = float(g_item.get("megapixels") or 0.23)
                 if g_item.get("audio_npy"):
-                    ga_arr = np.load(g_item["audio_npy"], mmap_mode="r", allow_pickle=False)
+                    ga_arr = _load_pcm(g_item["audio_npy"])
                     guide_audio_arrs.append(ga_arr)
                     g_aud_ptr = ga_arr.ctypes.data_as(c.POINTER(c.c_float))
                     g_aud_samples, g_aud_ch = ga_arr.shape
@@ -218,7 +294,7 @@ def _run_job(manifest_path: Path) -> None:
             aud_ptr = c.POINTER(c.c_float)()
             aud_samples = aud_rate = aud_ch = 0
             if seg.get("audio_npy"):
-                sound_arr = np.load(seg["audio_npy"], mmap_mode="r", allow_pickle=False)
+                sound_arr = _load_pcm(seg["audio_npy"])
                 aud_ptr = sound_arr.ctypes.data_as(c.POINTER(c.c_float))
                 aud_samples, aud_ch = sound_arr.shape
                 aud_rate = int(seg.get("audio_rate") or 32000)
@@ -227,7 +303,7 @@ def _run_job(manifest_path: Path) -> None:
             c_audio_refs = (AudioRef * 0)()
             if abi == 5 and seg.get("audio_refs"):
                 for item in seg["audio_refs"]:
-                    arr = np.load(item["path"], mmap_mode="r", allow_pickle=False)
+                    arr = _load_pcm(item["path"])
                     audio_ref_arrs.append((arr, int(item["rate"])))
                 c_audio_refs = (AudioRef * len(audio_ref_arrs))(*(
                     AudioRef(arr.ctypes.data_as(c.POINTER(c.c_float)), arr.shape[0], rate, arr.shape[1])
@@ -252,41 +328,14 @@ def _run_job(manifest_path: Path) -> None:
 
             out = Outputs()
             if lib.h3_render(engine, c.byref(inputs), c.byref(out)):
-                err = lib.h3_error(engine)
-                raise RuntimeError(err.decode("utf-8", errors="replace") if err else "h3_render failed")
-
-            f_count, out_h, out_w = int(out.frame_count), int(out.height), int(out.width)
-            frames = np.ctypeslib.as_array(out.frames, shape=(f_count * out_h * out_w * 3,)).reshape(f_count, out_h, out_w, 3).copy()
-            if out.audio and out.audio_samples > 0:
-                audio = np.ctypeslib.as_array(out.audio, shape=(out.audio_samples * 2,)).reshape(-1, 2).copy()
-                audio_rate = int(out.audio_rate)
-            else:
-                audio = np.zeros((0, 2), dtype=np.float32)
-                audio_rate = 32000
-
-            save_dict = {
-                "frames": frames,
-                "audio": audio,
-                "audio_rate": np.array(audio_rate, dtype=np.int32),
-                "encode_ms": np.array(out.encode_ms, dtype=np.float64),
-                "sample_ms": np.array(out.sample_ms, dtype=np.float64),
-                "decode_ms": np.array(out.decode_ms, dtype=np.float64),
-                "peak_bytes": np.array(out.peak_bytes, dtype=np.uint64),
-            }
-            if out.latent and out.latent_floats > 0:
-                spec = OutputSpec()
-                if lib.h3_get_output_spec(engine, c.byref(spec)) == 0 and spec.latent_c > 0:
-                    shape = (int(spec.latent_c), int(spec.latent_t), int(spec.latent_h), int(spec.latent_w))
-                    save_dict["latent"] = np.ctypeslib.as_array(out.latent, shape=(int(out.latent_floats),)).reshape(shape).copy()
-
-            np.savez(seg["output_npz"], **save_dict)
-            if out.latent:
-                del save_dict
+                raise _engine_error(lib, engine, "render")
+            _save_output(lib, engine, out, seg["output_npz"])
             if job.get("clear_vram_between_segments") and idx + 1 < len(segments):
-                lib.h3_free_vram(engine)
+                if lib.h3_free_vram(engine):
+                    raise _engine_error(lib, engine, "free_vram")
     finally:
-        if engine is not None:
-            lib.h3_set_progress(engine, None, None)
+        if engine:
+            lib.h3_set_progress(engine, PROGRESS_CB(), None)
             lib.h3_close(engine)
 
 

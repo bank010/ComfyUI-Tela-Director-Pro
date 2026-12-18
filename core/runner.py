@@ -10,12 +10,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 
 import numpy as np
 import torch
 
-from .plan import ShotSpec, TimelineLayout, snap_canvas
+from .plan import MAX_REF_IMAGES, ShotSpec, TimelineLayout, snap_canvas
+from .refmods import prepare_refmods
+from .spectral import spectral_for_version, validate_spectral
 from ..io_lib.comfy_bridge import resolve_from_comfy_objects
 from ..io_lib.media_io import (
     audio_dict_to_pcm_f32,
@@ -30,8 +31,8 @@ from ..io_lib.media_io import (
     tensor_to_uint8_rgb,
     write_mp4_from_uint8,
 )
-from ..io_lib.paths import resolve_model_path
-from ..runtime.installer import find_executable, find_h3_library, plugin_root, runtime_root_from_executable, subprocess_env
+from ..io_lib.paths import list_models, resolve_model_path
+from ..runtime.installer import find_executable, find_h3_library, plugin_root, probe_abi_and_version, runtime_root_from_executable, subprocess_env
 
 
 def _release_comfy_vram() -> None:
@@ -63,13 +64,18 @@ def _update_progress(progress_file: Path, last_state: dict) -> None:
         data = json.loads(progress_file.read_text(encoding="utf-8"))
     except Exception:
         return
+    stage = data.get("stage")
+    if stage == 8:  # Calibration uses an independent step count.
+        return
     step = int(data.get("step") or 0)
     steps = max(1, int(data.get("steps") or 1))
     seg = int(data.get("segment") or 1)
     segs = max(1, int(data.get("segments") or 1))
     total = steps * segs
-    cur = min(total, (seg - 1) * steps + step + 1)
-    if cur == last_state.get("cur"):
+    # Decode and done events don't carry the last sampling step.
+    done = steps if stage in (5, 6, 7) else min(step + 1, steps)
+    cur = min(total, (seg - 1) * steps + done)
+    if cur == last_state.get("cur") and last_state.get("total") == total:
         return
     last_state["cur"] = cur
     try:
@@ -140,6 +146,7 @@ def _materialize_shot_media(
     sheet_paths: list[str] = []
     guides_payload: list[dict] = []
     audio_items: list[dict] = []
+    eff_audio_mode = shot.audio_mode or audio_mode
 
     if shot.task_type == "i2v":
         ff_t = shot.first_frame_tensor if shot.first_frame_tensor is not None else extra_first_frame
@@ -161,13 +168,13 @@ def _materialize_shot_media(
                 continue
             arr = tensor_to_uint8_rgb(t)
             for k in range(arr.shape[0]):
-                if len(sheet_paths) >= 9:
+                if len(sheet_paths) >= MAX_REF_IMAGES:
                     break
                 p = seg_dir / f"pic_{len(sheet_paths) + 1:02d}.png"
                 save_png(arr[k], p)
                 sheet_paths.append(str(p))
         for fn in shot.image_files:
-            if len(sheet_paths) >= 9:
+            if len(sheet_paths) >= MAX_REF_IMAGES:
                 break
             t = load_image_tensor(resolve_input_media(fn))
             sheet_paths.append(_save_image_tensor_to_png(t, seg_dir / f"pic_{len(sheet_paths) + 1:02d}.png"))
@@ -195,7 +202,7 @@ def _materialize_shot_media(
             gp = seg_dir / f"video_{idx}.npy"
             np.save(gp, tensor_to_uint8_rgb(vt), allow_pickle=False)
             g_entry = {"npy": str(gp), "fps": 24.0, "megapixels": 0.28 if shot.swap_enabled else 0.23, "audio_npy": "", "audio_rate": 32000}
-            if va is not None:
+            if va is not None and eff_audio_mode != "none":
                 pcm, sr = audio_dict_to_pcm_f32(va)
                 gap = seg_dir / f"video_{idx}_audio.npy"
                 np.save(gap, pcm, allow_pickle=False)
@@ -225,7 +232,7 @@ def _materialize_shot_media(
             gp = seg_dir / f"video_{idx}.npy"
             np.save(gp, tensor_to_uint8_rgb(vt), allow_pickle=False)
             g_entry = {"npy": str(gp), "fps": 24.0, "megapixels": 0.28 if shot.swap_enabled else 0.23, "audio_npy": "", "audio_rate": 32000}
-            if va is not None:
+            if va is not None and eff_audio_mode != "none":
                 pcm, sr = audio_dict_to_pcm_f32(va)
                 gap = seg_dir / f"video_{idx}_audio.npy"
                 np.save(gap, pcm, allow_pickle=False)
@@ -234,7 +241,7 @@ def _materialize_shot_media(
             guides_payload.append(g_entry)
 
         for a_obj in (*shot.audio_inputs, *extra_ref_audios):
-            if a_obj is None or len(audio_items) >= 3:
+            if eff_audio_mode == "none" or a_obj is None or len(audio_items) >= 3:
                 continue
             pcm, sr = audio_dict_to_pcm_f32(a_obj)
             ap = seg_dir / f"audio_{len(audio_items) + 1}.npy"
@@ -242,7 +249,7 @@ def _materialize_shot_media(
             audio_items.append({"path": str(ap), "rate": sr})
 
         for afn in shot.audio_files:
-            if len(audio_items) >= 3:
+            if eff_audio_mode == "none" or len(audio_items) >= 3:
                 break
             adict = load_audio_file(resolve_input_media(afn))
             if adict is None:
@@ -258,7 +265,7 @@ def _materialize_shot_media(
             gp = seg_dir / "video_1.npy"
             np.save(gp, tensor_to_uint8_rgb(vt), allow_pickle=False)
             g_entry = {"npy": str(gp), "fps": 24.0, "megapixels": 0.23, "audio_npy": "", "audio_rate": 32000}
-            if va is not None:
+            if va is not None and eff_audio_mode != "none":
                 pcm, sr = audio_dict_to_pcm_f32(va)
                 gap = seg_dir / "video_1_audio.npy"
                 np.save(gap, pcm, allow_pickle=False)
@@ -271,7 +278,6 @@ def _materialize_shot_media(
     audio_npy = ""
     audio_rate = 32000
     audio_refs_payload: list[dict] = []
-    eff_audio_mode = shot.audio_mode or audio_mode
 
     if len(audio_items) == 1:
         audio_npy = audio_items[0]["path"]
@@ -285,10 +291,13 @@ def _materialize_shot_media(
         if not audio_npy and not has_single_guide_audio:
             eff_audio_mode = "generate"
 
-    # Format pins strictly to match sheet_paths count if user gave a single index like "0"
-    pins_str = (shot.pins or "").strip() if shot.swap_enabled else ""
-    if pins_str and len(sheet_paths) > 1 and "," not in pins_str and " " not in pins_str:
-        pins_str = ",".join(["none"] * (len(sheet_paths) - 1) + [pins_str])
+    pins_str = shot.pins_for_images(len(sheet_paths))
+    # In Ref2V the previous frame is an unpinned picture. Add it last so it
+    # cannot displace a timeline image or satisfy a missing user reference.
+    if shot.task_type == "ref2v" and extra_first_frame is not None and len(sheet_paths) < MAX_REF_IMAGES:
+        sheet_paths.append(_save_image_tensor_to_png(extra_first_frame, seg_dir / "continuity.png"))
+        if pins_str:
+            pins_str += ",none"
 
     return {
         "index": shot.index,
@@ -334,10 +343,107 @@ def _choose_work_root() -> Path:
             cand.mkdir(parents=True, exist_ok=True)
             usage = shutil.disk_usage(cand)
             if usage.free >= 2 * 1024 ** 3:
-                return cand
+                return cand.resolve()
         except Exception:
             continue
     return Path(tempfile.gettempdir())
+
+
+def _prepare_features(exe: Path, engine: dict, segments: list[dict]) -> list[str]:
+    """Translate node settings once the actual per-shot audio and sampling plans are known."""
+    spectral = engine.get("spectral", "off")
+    cache = engine.get("step_cache", "off")
+    upscale = any(opt.startswith("latent-upscaler=") for s in segments for opt in s.get("extra_options", ()))
+    ideogram = engine.get("family") == "ideogram4"
+    notes = []
+    required = (0, 0, 0)
+    if any(q in ("vae-video-dec=fp16", "text=int4", "text=w4a16") for q in engine.get("quant", ())):
+        required = (0, 5, 22)
+    if ideogram:
+        required = max(required, (0, 5, 24) if any(s.get("canvas") for s in segments) else (0, 5, 21))
+        notes.append("Ideogram 4.6")
+    if spectral != "off":
+        mode = validate_spectral(spectral, engine, segments)
+        if upscale or any(s.get("swap_enabled") or s.get("canvas") or s.get("facefix") for s in segments):
+            raise ValueError("Spectral 不能与人物替换、画布重绘、FaceFix 或潜空间放大同时启用。")
+        if engine["sampler"] not in ("euler", "lcm", "pika_6", "lightx2v_8", "piflow", "res_multistep", "dpmpp_2m"):
+            raise ValueError("当前采样器不支持 Spectral，请改用 euler、lcm、piflow、res_multistep 或 dpmpp_2m。")
+        # Spectral changes token layout, so cached rows are no longer valid.
+        engine["step_cache"] = "off"
+        for seg in segments:
+            seg["ref_cache"] = ""
+            if seg.get("knots") and float(seg["knots"].split(",", 1)[0]) < 0.999:
+                raise ValueError("Spectral 需要从纯噪声开始，请使用首项不小于 0.999 的 SIGMAS。")
+        notes.append(f"spectral={spectral}，步间缓存与参考缓存关闭")
+        required = (0, 5, 24) if mode == "speed" else (0, 5, 23)
+    elif cache == "liteca":
+        required = (0, 5, 24)
+        notes.append("LiteCa 已请求，少于 10 步、随机或多阶段采样、动态锁帧和局部遮罩会自动跳过")
+    if upscale:
+        required = (0, 5, 24)
+        notes.append("TaoMate-RefVSR 2×")
+        if any(len(s.get("guides", ())) == 1 for s in segments):
+            notes.append("单路视频直接放大原片，跳过第一阶段生成。LATENT 可能包含补边，成片请使用 images")
+    if required != (0, 0, 0):
+        ver, _ = probe_abi_and_version(exe)
+        current = tuple(map(int, ver.split("."))) if ver != "unknown" else ()
+        if current < required:
+            minimum = ".".join(map(str, required))
+            raise RuntimeError(
+                f"当前 Tela {ver}，所选功能需要 v{minimum} 或更高版本。"
+                "请运行 Tela Pro Check Runtime，开启 auto_install 和 upgrade，或更新 TELA_EXECUTABLE。"
+            )
+        if spectral != "off":
+            engine["spectral"] = spectral_for_version(spectral, current)
+        # sfumato-ai/tela#458 landed after the v0.5.24 binaries. Chunked Spark
+        # can corrupt generated audio at the spectral resolution transition.
+        if (spectral != "off" and current <= (0, 5, 24) and engine.get("spark") != "off"
+                and any(s.get("audio_mode") == "generate" for s in segments)):
+            for seg in segments:
+                if seg.get("audio_mode") == "generate":
+                    seg["spark"] = "off"
+            notes.append(f"Tela {ver} 音频保护，生成音频的片段已切换为 dense 注意力")
+    return notes
+
+
+def _run_worker(exe: Path, manifest: dict, manifest_path: Path) -> list[str]:
+    notes = _prepare_features(exe, manifest["engine"], manifest["segments"])
+    needs_media = any(s.get(k) for s in manifest["segments"] for k in ("first_frame", "last_frame", "canvas"))
+    shim = ensure_ffmpeg_shim_dir(manifest_path.parent / "_bin") if needs_media else None
+    env = subprocess_env(exe, extra_bin_dirs=(shim,) if shim else ())
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+    progress = Path(manifest["progress_file"])
+    _release_comfy_vram()
+    # Native Tela logs can fill an unread PIPE and block render indefinitely.
+    # Start in the runtime root so Python-hosted libtela finds its assets/ and presets/.
+    with manifest_path.with_suffix(".log").open("w+b") as log:
+        proc = subprocess.Popen(
+            [sys.executable, str(plugin_root() / "core" / "worker.py"), str(manifest_path.resolve())],
+            stdout=log, stderr=subprocess.STDOUT, env=env, cwd=str(runtime_root_from_executable(exe)),
+        )
+        last_state = {}
+        try:
+            while proc.poll() is None:
+                _check_interrupted()
+                _update_progress(progress, last_state)
+                try:
+                    proc.wait(timeout=0.3)
+                except subprocess.TimeoutExpired:
+                    pass
+        except BaseException:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            raise
+        if proc.returncode != 0:
+            log.seek(max(0, log.seek(0, os.SEEK_END) - 4096))
+            tail = log.read().decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"Tela Worker 失败 (exit {proc.returncode}):\n{tail}")
+    _update_progress(progress, last_state)
+    return notes
 
 
 def execute_shots(
@@ -361,6 +467,7 @@ def execute_shots(
     video_shift: float = 12.0,
     audio_shift: float = 3.0,
     spark: str = "on",
+    spectral: str = "off",
     step_cache: str = "off",
     step_cache_thresh: float = 0.25,
     vram_budget: str = "auto",
@@ -409,10 +516,9 @@ def execute_shots(
 
     base_tmp = _choose_work_root()
     work_dir = Path(tempfile.mkdtemp(prefix="tela-pro-", dir=base_tmp))
-    shim_dir = ensure_ffmpeg_shim_dir(work_dir / "_bin")
-    env = subprocess_env(exe, extra_bin_dirs=(shim_dir,) if shim_dir else ())
 
     try:
+        refmods = prepare_refmods(shots, work_dir)
         knots_csv = _compute_scheduler_knots(scheduler, sampler, int(steps), float(video_shift), custom_sigmas=custom_sigmas)
         sequential_continuity = continuity in ("last_frame", "tail_guide") and len(shots) > 1
         images_out: list[torch.Tensor] = []
@@ -431,6 +537,12 @@ def execute_shots(
         def run_worker_batch(seg_payloads: list[dict], batch_tag: str) -> list[dict]:
             progress_file = work_dir / f"progress_{batch_tag}.json"
             manifest_path = work_dir / f"manifest_{batch_tag}.json"
+            for seg in seg_payloads:
+                if extra_options:
+                    seg["extra_options"] = list(extra_options)
+                if seg["index"] in refmods:
+                    seg["refmods"] = refmods[seg["index"]]
+                    report_lines.append(f"段 {seg['index']:02d} · RefMod × {len(seg['refmods'])}")
             manifest = {
                 "library": str(lib_path),
                 "progress_file": str(progress_file),
@@ -446,6 +558,7 @@ def execute_shots(
                     "steps": int(steps),
                     "shift": f"{video_shift:g}/{audio_shift:g}",
                     "spark": spark,
+                    "spectral": spectral,
                     "step_cache": step_cache,
                     "step_cache_thresh": float(step_cache_thresh),
                     "loras": resolved_loras,
@@ -453,34 +566,9 @@ def execute_shots(
                 },
                 "segments": seg_payloads,
             }
-            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
-
-            worker_py = plugin_root() / "core" / "worker.py"
-            _release_comfy_vram()
-            proc = subprocess.Popen(
-                [sys.executable, str(worker_py), str(manifest_path)],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                env=env, cwd=str(work_dir),
-            )
-            last_state = {}
-            try:
-                while proc.poll() is None:
-                    _check_interrupted()
-                    _update_progress(progress_file, last_state)
-                    time.sleep(0.3)
-            except Exception:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                raise
-
-            stdout, stderr = proc.communicate()
-            if proc.returncode != 0:
-                err_txt = (stderr or b"").decode("utf-8", errors="replace").strip()
-                out_txt = (stdout or b"").decode("utf-8", errors="replace").strip()
-                raise RuntimeError(f"Tela Worker 失败 (exit {proc.returncode}):\n{err_txt[-2000:]}\n{out_txt[-500:]}")
+            for note in _run_worker(exe, manifest, manifest_path):
+                if note not in report_lines:
+                    report_lines.append(note)
 
             results = []
             for seg in seg_payloads:
@@ -553,7 +641,7 @@ def execute_shots(
                             ext_first = previous_frames[-1:].contiguous()
                     else:
                         if continuity == "last_frame" and not shot.swap_enabled:
-                            ext_imgs = (*ext_imgs, previous_frames[-1:].contiguous())
+                            ext_first = previous_frames[-1:].contiguous()
                         elif continuity == "tail_guide" and not shot.video_inputs and not shot.video_files and not ext_vids:
                             tail_n = min(continuity_frames, previous_frames.shape[0])
                             ext_vids = (previous_frames[-tail_n:].contiguous(),)
@@ -582,7 +670,10 @@ def execute_shots(
                     f"{actual_f}f | dit={res['sample_ms']/1000:.1f}s dec={res['decode_ms']/1000:.1f}s peak={res['peak_mb']}MB"
                 )
 
-        all_images = torch.cat(images_out, dim=0).contiguous()
+        if len({tuple(img.shape[1:]) for img in images_out}) != 1:
+            raise ValueError("分段输出尺寸不一致。使用 TaoMate 直接放大视频时，请统一各段源视频的分辨率。")
+        all_images = images_out[0] if len(images_out) == 1 else torch.cat(images_out, dim=0).contiguous()
+        report_lines.append(f"输出尺寸 {all_images.shape[2]}×{all_images.shape[1]}")
         joined_audio = join_audios(audios_out, frame_counts, fps=layout.frame_rate)
         if latents_out and all(
             lat.shape[0] == latents_out[0].shape[0]
@@ -593,7 +684,7 @@ def execute_shots(
         ):
             out_latent = {"samples": torch.cat(latents_out, dim=2).contiguous()}
         else:
-            out_latent = {"samples": torch.zeros((1, 24, 1, layout.height // 16, layout.width // 16))}
+            out_latent = {"samples": torch.zeros((1, 24, 1, all_images.shape[1] // 16, all_images.shape[2] // 16))}
         report_lines.append(f"总计 {cursor} 帧 ({cursor/layout.frame_rate:.2f}s)")
         return all_images, joined_audio, out_latent, float(layout.frame_rate), int(cursor), "\n".join(report_lines)
     finally:
@@ -626,14 +717,14 @@ def execute_facefix(
     video_shift: float = 12.0,
     audio_shift: float = 3.0,
     spark: str = "on",
+    step_cache: str = "off",
+    step_cache_thresh: float = 0.25,
     ref_cache: str = "auto",
     vram_budget: str = "auto",
     seed: int = 42,
     quant: tuple[str, ...] = (),
 ) -> tuple[torch.Tensor, dict, dict, float, int, str]:
     """Run Tela native `--canvas` + `--mask` + `--facefix` crop-and-paste on an existing video batch."""
-    from ..io_lib.face_detect import detect_face_mask_video
-
     exe = find_executable()
     lib_path = find_h3_library(exe)
     rt_root = runtime_root_from_executable(exe)
@@ -649,8 +740,10 @@ def execute_facefix(
     if f_in < 5:
         raise ValueError(f"视频人脸修复至少需要 5 帧，当前只有 {f_in} 帧。")
 
-    out_w = snap_canvas(int(images.shape[2]))
-    out_h = snap_canvas(int(images.shape[1]))
+    # RefVSR crops RGB back to twice the source size (e.g. 1280×720).
+    # Pad to H3's 32-pixel canvas, then unpad before appending untouched frames.
+    out_w = (int(images.shape[2]) + 31) // 32 * 32
+    out_h = (int(images.shape[1]) + 31) // 32 * 32
     # Auto-chunk long videos (> 450 frames) into <= 396-frame (17*23+5) windows so Spark FaceFix never exceeds VRAM/RAM
     max_chunk_f = 396  # 17 * 23 + 5 (~16.5s)
     if f_in > 450:
@@ -678,6 +771,7 @@ def execute_facefix(
                 crop_megapixels=crop_megapixels, auto_expand=auto_expand,
                 frame_rate=frame_rate, video_shift=video_shift, audio_shift=audio_shift,
                 spark=spark, ref_cache=ref_cache, vram_budget=vram_budget,
+                step_cache=step_cache, step_cache_thresh=step_cache_thresh,
                 seed=seed + idx - 1, quant=quant,
             )
             chunk_imgs.append(res_imgs)
@@ -695,12 +789,13 @@ def execute_facefix(
 
     base_tmp = _choose_work_root()
     work_dir = Path(tempfile.mkdtemp(prefix="tela-pro-ff-", dir=base_tmp))
-    shim_dir = ensure_ffmpeg_shim_dir(work_dir / "_bin")
-    env = subprocess_env(exe, extra_bin_dirs=(shim_dir,) if shim_dir else ())
 
     try:
         # 1. Materialize canvas MP4 (at 24fps for Tela geometry)
         canvas_u8 = tensor_to_uint8_rgb(src_frames)
+        padding = ((0, 0), (0, out_h - h), (0, out_w - w), (0, 0))
+        if out_h != h or out_w != w:
+            canvas_u8 = np.pad(canvas_u8, padding, mode="edge")
         canvas_mp4 = work_dir / "canvas.mp4"
         write_mp4_from_uint8(canvas_u8, 24.0, canvas_mp4, audio=None)
 
@@ -709,12 +804,15 @@ def execute_facefix(
             mask_u8 = mask_tensor_to_uint8_rgb(face_mask, target_frames=valid_f, height=h, width=w)
         else:
             try:
+                from ..io_lib.face_detect import detect_face_mask_video
                 mask_u8 = detect_face_mask_video(src_frames, expand_scale=float(auto_expand))
             except ValueError:
                 # No clear face in this chunk: return chunk unmodified without failing the whole long video
                 out_audio = audio if audio is not None else join_audios([None], [f_in], fps=float(frame_rate))
                 out_latent = {"samples": torch.zeros((1, 24, 1, out_h // 16, out_w // 16))}
                 return images.detach().cpu().float(), out_audio, out_latent, float(frame_rate), f_in, f"Tela Pro FaceFix | skipped {f_in}f (no face detected)"
+        if out_h != h or out_w != w:
+            mask_u8 = np.pad(mask_u8, padding, mode="constant")
         mask_mp4 = work_dir / "face_mask.mp4"
         write_mp4_from_uint8(mask_u8, 24.0, mask_mp4, audio=None)
         mask_spec = f"{mask_mp4}"
@@ -750,6 +848,8 @@ def execute_facefix(
                 "steps": int(steps),
                 "shift": f"{video_shift:g}/{audio_shift:g}",
                 "spark": spark,
+                "step_cache": step_cache,
+                "step_cache_thresh": step_cache_thresh,
                 "loras": resolved_loras,
                 "quant": list(quant),
             },
@@ -785,34 +885,7 @@ def execute_facefix(
                 "output_npz": str(out_npz),
             }],
         }
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
-
-        worker_py = plugin_root() / "core" / "worker.py"
-        _release_comfy_vram()
-        proc = subprocess.Popen(
-            [sys.executable, str(worker_py), str(manifest_path)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=env, cwd=str(work_dir),
-        )
-        last_state = {}
-        try:
-            while proc.poll() is None:
-                _check_interrupted()
-                _update_progress(progress_file, last_state)
-                time.sleep(0.3)
-        except Exception:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-            raise
-
-        stdout, stderr = proc.communicate()
-        if proc.returncode != 0:
-            err_txt = (stderr or b"").decode("utf-8", errors="replace").strip()
-            out_txt = (stdout or b"").decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"Tela FaceFix 失败 (exit {proc.returncode}):\n{err_txt[-2000:]}\n{out_txt[-500:]}")
+        notes = _run_worker(exe, manifest, manifest_path)
 
         with np.load(out_npz, allow_pickle=False) as npz:
             f_arr = npz["frames"]
@@ -821,64 +894,38 @@ def execute_facefix(
             decode_ms = float(npz["decode_ms"])
             peak_mb = int(npz["peak_bytes"]) // (1024 * 1024)
 
-        out_frames = torch.from_numpy(f_arr).float().div_(255.0).contiguous()
+        out_frames = torch.from_numpy(f_arr[:, :h, :w]).float().div_(255.0).contiguous()
         # Preserve trailing frames if input frame count exceeded 17k+5
         if valid_f < f_in:
             out_frames = torch.cat([out_frames, images[valid_f:].detach().cpu().float()], dim=0).contiguous()
         out_audio = audio if audio is not None else join_audios([None], [int(out_frames.shape[0])], fps=float(frame_rate))
         out_latent = {"samples": torch.from_numpy(lat_arr).unsqueeze(0).contiguous()} if lat_arr is not None else {"samples": torch.zeros((1, 24, 1, out_h // 16, out_w // 16))}
         report = (
-            f"Tela Pro FaceFix | full={out_w}x{out_h} frames={out_frames.shape[0]} denoise={denoise:.2f} "
+            f"Tela Pro FaceFix | full={w}x{h} frames={out_frames.shape[0]} denoise={denoise:.2f} "
             f"dit={sample_ms/1000:.1f}s dec={decode_ms/1000:.1f}s peak={peak_mb}MB"
         )
-        return out_frames, out_audio, out_latent, float(frame_rate), int(out_frames.shape[0]), report
+        return out_frames, out_audio, out_latent, float(frame_rate), int(out_frames.shape[0]), " | ".join([report, *notes])
     finally:
         if os.environ.get("TELA_PRO_KEEP_TMP") != "1":
             shutil.rmtree(work_dir, ignore_errors=True)
 
 
-def _auto_find_video_vae() -> str:
-    for name in ("minimax_h3_video_vae_int8_convrot.safetensors", "minimax_h3_video_vae_fp16.safetensors"):
-        try:
-            p = resolve_model_path("vae", name)
-            if p.is_file():
-                return str(p)
-        except Exception:
-            continue
+def _find_vae(*filenames: str) -> str:
+    # Respect ComfyUI extra_model_paths and subdirectories before Tela's fallback.
+    available = list_models("vae")
+    for name in filenames:
+        for selection in (name, *(item for item in available if Path(item).name == name)):
+            try:
+                path = resolve_model_path("vae", selection)
+            except (ImportError, FileNotFoundError, KeyError):
+                continue
+            if path.is_file():
+                return str(path)
     return ""
 
 
-def execute_image_render(
-    *,
-    model,
-    clip,
-    vae_obj=None,
-    width: int = 1024,
-    height: int = 1024,
-    prompt: str = "",
-    ref_images: tuple = (),
-    canvas_image=None,
-    mask_image=None,
-    denoise: float = 1.0,
-    grow_px: int = 8,
-    feather_px: int = 12,
-    sampler: str = "euler",
-    steps: int = 0,
-    cfg: float = 1.0,
-    seed: int = 42,
-    spark: str = "on",
-    vram_budget: str = "auto",
-    quant: tuple[str, ...] = (),
-) -> tuple[torch.Tensor, str]:
-    """Single-frame image generation / editing via MiniMax-H3-Image (auto PDD 6-step) or Ref2VA stills."""
+def _h3_image_models(model, clip, vae_obj, need_ref_enc: bool) -> dict:
     from ..io_lib.comfy_bridge import _extract_path_from_patcher
-
-    exe = find_executable()
-    lib_path = find_h3_library(exe)
-    rt_root = runtime_root_from_executable(exe)
-    tokenizer_dir = rt_root / "assets" / "qwen2-tokenizer"
-    if not (tokenizer_dir / "vocab.json").is_file():
-        raise FileNotFoundError(f"缺少 tokenizer: {tokenizer_dir}")
 
     ckpt_path = _extract_path_from_patcher(model, "MODEL (UNETLoader)")
     clip_patcher = getattr(clip, "patcher", None)
@@ -899,20 +946,77 @@ def execute_image_render(
         else:
             image_vae_val = str(vae_p)
 
-    need_ref_enc = any(x is not None for x in ref_images) or canvas_image is not None
-    if need_ref_enc and not vvae_path:
-        vvae_path = _auto_find_video_vae()
-        if not vvae_path:
+    if vae_obj is None:
+        image_vae_val = _find_vae(
+            "ostris_h3_image_vae_fp16.safetensors", "minimax_h3_image_vae_fp16.safetensors",
+        ) or "auto"
+    if (need_ref_enc or image_vae_val == "auto") and not vvae_path:
+        vvae_path = _find_vae(
+            "minimax_h3_video_vae_int8_convrot.safetensors", "minimax_h3_video_vae_fp16.safetensors",
+        )
+        if need_ref_enc and not vvae_path:
             raise FileNotFoundError(
                 "接入参考图/画布编辑时，底层需要 models/vae/minimax_h3_video_vae_int8_convrot.safetensors（或 fp16）进行潜在空间编码（2D Image VAE 仅支持解码）。"
             )
 
-    avae_path = ""
+    return {
+        "checkpoint": str(ckpt_path), "text_encoder": str(te_path),
+        "video_vae": vvae_path, "image_vae": image_vae_val, "loras": resolved_loras,
+    }
+
+
+def execute_image_render(
+    *,
+    model,
+    clip,
+    vae_obj=None,
+    family: str = "h3",
+    snapback: str = "on",
+    facefix: bool = False,
+    spectral: str = "off",
+    step_cache: str = "off",
+    step_cache_thresh: float = 0.25,
+    ref_cache: str = "off",
+    width: int = 1024,
+    height: int = 1024,
+    prompt: str = "",
+    ref_images: tuple = (),
+    canvas_image=None,
+    mask_image=None,
+    denoise: float = 1.0,
+    grow_px: int = 8,
+    feather_px: int = 12,
+    sampler: str = "euler",
+    steps: int = 0,
+    cfg: float = 1.0,
+    seed: int = 42,
+    spark: str = "on",
+    vram_budget: str = "auto",
+    quant: tuple[str, ...] = (),
+) -> tuple[torch.Tensor, str]:
+    """Render a single frame using H3 or the independent Ideogram image stack."""
+
+    exe = find_executable()
+    lib_path = find_h3_library(exe)
+    rt_root = runtime_root_from_executable(exe)
+    tokenizer_dir = rt_root / "assets" / "qwen2-tokenizer"
+    if not (tokenizer_dir / "vocab.json").is_file():
+        raise FileNotFoundError(f"缺少 tokenizer: {tokenizer_dir}")
+
+    if family == "ideogram4":
+        models = {
+            "family": family, "checkpoint": str(model), "text_encoder": str(clip),
+            "vae": str(vae_obj), "snapback": snapback,
+        }
+    else:
+        models = _h3_image_models(model, clip, vae_obj, bool(ref_images) or canvas_image is not None)
+        models.update(
+            shift="3/3", spark=spark, spectral=spectral,
+            step_cache=step_cache, step_cache_thresh=step_cache_thresh,
+        )
 
     base_tmp = _choose_work_root()
     work_dir = Path(tempfile.mkdtemp(prefix="tela-pro-img-", dir=base_tmp))
-    shim_dir = ensure_ffmpeg_shim_dir(work_dir / "_bin")
-    env = subprocess_env(exe, extra_bin_dirs=(shim_dir,) if shim_dir else ())
 
     try:
         sheet_paths: list[str] = []
@@ -947,8 +1051,8 @@ def execute_image_render(
             if int(feather_px) > 0:
                 mask_spec += f":feather={int(feather_px)}"
 
-        out_w = snap_canvas(int(width))
-        out_h = snap_canvas(int(height))
+        # Ideogram accepts 16-pixel multiples or (0, 0) for automatic reference size.
+        out_w, out_h = (width, height) if family == "ideogram4" else (snap_canvas(width), snap_canvas(height))
         out_npz = work_dir / "output.npz"
         progress_file = work_dir / "progress.json"
         manifest_path = work_dir / "manifest.json"
@@ -957,18 +1061,11 @@ def execute_image_render(
             "progress_file": str(progress_file),
             "clear_vram_between_segments": True,
             "engine": {
-                "checkpoint": str(ckpt_path),
-                "text_encoder": str(te_path),
-                "video_vae": str(vvae_path),
-                "image_vae": image_vae_val,
-                "audio_vae": avae_path,
+                **models,
                 "tokenizer": str(tokenizer_dir),
                 "vram_budget": vram_budget,
                 "sampler": sampler,
                 "steps": int(steps),
-                "shift": "3/3",
-                "spark": spark,
-                "loras": resolved_loras,
                 "quant": list(quant),
             },
             "segments": [{
@@ -990,7 +1087,7 @@ def execute_image_render(
                 "canvas": canvas_path,
                 "mask": mask_spec,
                 "denoise": float(denoise) if canvas_path else 1.0,
-                "facefix": False,
+                "facefix": facefix,
                 "sheet_paths": sheet_paths,
                 "sheet_megapixels": 0.0,
                 "guides": [],
@@ -998,38 +1095,11 @@ def execute_image_render(
                 "audio_rate": 32000,
                 "audio_refs": [],
                 "audio_mode": "none",
-                "ref_cache": "",
+                "ref_cache": "" if ref_cache == "off" else ref_cache,
                 "output_npz": str(out_npz),
             }],
         }
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
-
-        worker_py = plugin_root() / "core" / "worker.py"
-        _release_comfy_vram()
-        proc = subprocess.Popen(
-            [sys.executable, str(worker_py), str(manifest_path)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=env, cwd=str(work_dir),
-        )
-        last_state = {}
-        try:
-            while proc.poll() is None:
-                _check_interrupted()
-                _update_progress(progress_file, last_state)
-                time.sleep(0.25)
-        except Exception:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-            raise
-
-        stdout, stderr = proc.communicate()
-        if proc.returncode != 0:
-            err_txt = (stderr or b"").decode("utf-8", errors="replace").strip()
-            out_txt = (stdout or b"").decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"Tela Pro Image 失败 (exit {proc.returncode}):\n{err_txt[-2000:]}\n{out_txt[-500:]}")
+        notes = _run_worker(exe, manifest, manifest_path)
 
         with np.load(out_npz, allow_pickle=False) as npz:
             f_arr = npz["frames"]
@@ -1038,8 +1108,8 @@ def execute_image_render(
             peak_mb = int(npz["peak_bytes"]) // (1024 * 1024)
 
         out_img = torch.from_numpy(f_arr).float().div_(255.0).contiguous()
-        report = f"Tela Pro Image | {out_w}x{out_h} dit={sample_ms/1000:.2f}s dec={decode_ms/1000:.2f}s peak={peak_mb}MB"
-        return out_img, report
+        report = f"Tela Pro Image | {out_img.shape[2]}x{out_img.shape[1]} dit={sample_ms/1000:.2f}s dec={decode_ms/1000:.2f}s peak={peak_mb}MB"
+        return out_img, " | ".join([report, *notes])
     finally:
         if os.environ.get("TELA_PRO_KEEP_TMP") != "1":
             shutil.rmtree(work_dir, ignore_errors=True)

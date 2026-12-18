@@ -1,4 +1,4 @@
-"""C ABI v4/v5 wrapper & worker protocol for libh3.so / h3.dll (derived from tela/native/include/h3/engine.h)."""
+"""Tela C ABI bindings for native/include/tela/engine.h and legacy h3/engine.h."""
 
 from __future__ import annotations
 
@@ -147,55 +147,67 @@ PROGRESS_CB = c.CFUNCTYPE(None, c.c_void_p, c.POINTER(ProgressEvent))
 
 
 def load_h3_library(lib_path: Path):
+    """Bind one complete symbol family, preserving the worker's h3_* aliases.
+
+    Tela renamed the exports without changing ABI v5. Never pick a family
+    by filename or mix versions of individual functions within a library.
+    """
     if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
         os.add_dll_directory(str(lib_path.parent))
         bin_dir = lib_path.parent.parent / "bin"
-        if bin_dir.is_dir():
+        if bin_dir != lib_path.parent and bin_dir.is_dir():
             os.add_dll_directory(str(bin_dir))
     lib = c.CDLL(str(lib_path))
-    lib.h3_abi_version.restype = c.c_uint32
-    abi = int(lib.h3_abi_version())
+    if hasattr(lib, "tela_abi_version"):
+        prefix = "tela_"
+    elif hasattr(lib, "h3_abi_version"):
+        prefix = "h3_"
+    else:
+        raise RuntimeError(f"{lib_path}: missing tela_abi_version / h3_abi_version")
+
+    def bind(name, restype, *argtypes):
+        try:
+            fn = getattr(lib, prefix + name)
+        except AttributeError as exc:
+            raise RuntimeError(f"{lib_path}: missing export {prefix}{name}") from exc
+        fn.restype = restype
+        fn.argtypes = list(argtypes)
+        if prefix != "h3_":
+            setattr(lib, "h3_" + name, fn)
+        return fn
+
+    abi = int(bind("abi_version", c.c_uint32)())
     if abi not in (4, 5):
-        raise RuntimeError(f"Unsupported libh3 ABI v{abi}; expected ABI v4 or v5.")
+        raise RuntimeError(f"{lib_path}: unsupported Tela ABI v{abi}, expected ABI v4 or v5.")
 
     input_cls = InputsV5 if abi == 5 else InputsV4
     pic_cls = PictureV5 if abi == 5 else Picture
     vid_cls = GuideVideoV5 if abi == 5 else GuideVideo
 
     checks = [
-        ("h3_inputs_bytes", input_cls),
-        ("h3_outputs_bytes", Outputs),
-        ("h3_picture_bytes", pic_cls),
-        ("h3_video_bytes", vid_cls),
-        ("h3_output_spec_bytes", OutputSpec),
-        ("h3_progress_event_bytes", ProgressEvent),
+        ("inputs_bytes", input_cls),
+        ("outputs_bytes", Outputs),
+        ("picture_bytes", pic_cls),
+        ("video_bytes", vid_cls),
+        ("output_spec_bytes", OutputSpec),
+        ("progress_event_bytes", ProgressEvent),
     ]
     if abi == 5:
-        checks.append(("h3_audio_ref_bytes", AudioRef))
+        checks.append(("audio_ref_bytes", AudioRef))
     for fn_name, struct_cls in checks:
-        fn = getattr(lib, fn_name)
-        fn.restype = c.c_size_t
-        got = int(fn())
+        got = int(bind(fn_name, c.c_size_t)())
         exp = c.sizeof(struct_cls)
         if got != exp:
-            raise RuntimeError(f"ABI size mismatch for {struct_cls.__name__}: lib={got} py={exp}")
+            raise RuntimeError(f"{lib_path}: ABI size mismatch for {struct_cls.__name__}: lib={got} py={exp}")
 
-    lib.h3_open_ex.argtypes = [c.POINTER(c.c_char_p), c.c_int, c.c_void_p, c.c_void_p]
-    lib.h3_open_ex.restype = c.c_void_p
-    lib.h3_open.argtypes = [c.POINTER(c.c_char_p), c.c_int]
-    lib.h3_open.restype = c.c_void_p
-    lib.h3_set.argtypes = [c.c_void_p, c.POINTER(c.c_char_p), c.c_int]
-    lib.h3_set.restype = c.c_int
-    lib.h3_render.argtypes = [c.c_void_p, c.POINTER(input_cls), c.POINTER(Outputs)]
-    lib.h3_render.restype = c.c_int
-    lib.h3_close.argtypes = [c.c_void_p]
-    lib.h3_close.restype = None
-    lib.h3_error.argtypes = [c.c_void_p]
-    lib.h3_error.restype = c.c_char_p
-    lib.h3_set_progress.argtypes = [c.c_void_p, c.c_void_p, c.c_void_p]
-    lib.h3_set_progress.restype = None
-    lib.h3_free_vram.argtypes = [c.c_void_p]
-    lib.h3_free_vram.restype = c.c_int
-    lib.h3_get_output_spec.argtypes = [c.c_void_p, c.POINTER(OutputSpec)]
-    lib.h3_get_output_spec.restype = c.c_int
+    options = c.POINTER(c.c_char_p)
+    bind("open_ex", c.c_void_p, options, c.c_int, PROGRESS_CB, c.c_void_p)
+    bind("open", c.c_void_p, options, c.c_int)
+    bind("set", c.c_int, c.c_void_p, options, c.c_int)
+    bind("render", c.c_int, c.c_void_p, c.POINTER(input_cls), c.POINTER(Outputs))
+    bind("close", None, c.c_void_p)
+    bind("error", c.c_char_p, c.c_void_p)
+    bind("set_progress", None, c.c_void_p, PROGRESS_CB, c.c_void_p)
+    bind("free_vram", c.c_int, c.c_void_p)
+    bind("get_output_spec", c.c_int, c.c_void_p, c.POINTER(OutputSpec))
     return lib, abi, input_cls, pic_cls, vid_cls

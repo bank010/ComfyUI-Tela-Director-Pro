@@ -1230,6 +1230,28 @@ app.registerExtension({
         }
     },
     async beforeRegisterNodeDef(nodeType, nodeData) {
+        if (nodeData.name === "TelaProCheckRuntime") {
+            const previous = nodeType.prototype.onExecuted;
+            nodeType.prototype.onExecuted = function (message) {
+                const result = previous?.apply(this, arguments);
+                if (!message?.text?.length || !this.addDOMWidget) return result;
+                if (!this._telaRuntimeStatus) {
+                    const status = document.createElement("textarea");
+                    status.readOnly = true;
+                    status.setAttribute("aria-label", "Tela runtime status");
+                    status.style.cssText = "width:100%;height:100%;resize:none;box-sizing:border-box;padding:8px;" +
+                        "font:12px/1.5 monospace;color:var(--input-text,#ddd);background:var(--comfy-input-bg,#222)";
+                    this.addDOMWidget("tela_runtime_status", "textarea", status, {
+                        serialize: false, getMinHeight: () => 132, getMaxHeight: () => 132,
+                    });
+                    this._telaRuntimeStatus = status;
+                    this.setSize?.([Math.max(this.size[0], 360), Math.max(this.size[1], this.computeSize()[1])]);
+                }
+                this._telaRuntimeStatus.value = message.text.join("\n").replaceAll(" | ", "\n");
+                return result;
+            };
+            return;
+        }
         if (nodeData.name !== "TelaProDirector") return;
 
         const onNodeCreated = nodeType.prototype.onNodeCreated;

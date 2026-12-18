@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from .upscale import validate_upscale
 from ..core.plan import (
+    MAX_REF_IMAGES,
+    MAX_REF_VIDEOS,
+    MAX_REF_AUDIOS,
     ShotSpec,
     TimelineLayout,
     frames_for_seconds,
@@ -14,11 +18,12 @@ from ..core.plan import (
 )
 from ..core.runner import execute_facefix, execute_image_render, execute_shots
 
-SAMPLER_CHOICES = ["euler", "lcm", "pika_6", "lightx2v_8", "res_multistep", "piflow"]
+SAMPLER_CHOICES = ["euler", "lcm", "pika_6", "lightx2v_8", "res_multistep", "piflow",
+                   "dpmpp_2m", "res_2s", "euler_ancestral", "dpmpp_2m_sde", "er_sde", "dpmpp_3m_sde"]
 SCHEDULER_CHOICES = ["default", "simple", "normal", "karras", "exponential", "sgm_uniform", "beta", "linear_quadratic", "kl_optimal"]
 AUDIO_CHOICES = ["generate", "forced", "none"]
 ATTENTION_CHOICES = ["spark", "default", "dense"]
-ACCEL_CHOICES = ["none", "tea_cache", "ref_cache_auto", "tea+ref_cache", "taylor", "reuse"]
+ACCEL_CHOICES = ["none", "tea_cache", "ref_cache_auto", "tea+ref_cache", "taylor", "reuse", "liteca"]
 DIRECTOR_TASK_CHOICES = [
     "ref2v — 参考生视频 (Reference to Video)",
     "i2v — 图生视频 / 首尾帧 (Image to Video)",
@@ -39,7 +44,7 @@ _COMMON_PARAM_TOOLTIPS = {
     "height": "输出画面高度（像素，自动对齐为 32 的倍数）。竖屏常用 864（快速）或 1312（高清），横屏 480 / 736。",
     "seconds": "视频时长（秒，支持小数如 1.5、3.2），内部按当前帧率自动换算为最接近的 17k+5 帧数。",
     "frame_rate": "输出帧率（FPS，默认 24.0；支持 1~120 自定义，并输出给 CreateVideo 封装成片）。",
-    "sampler": "采样器算法：euler=通用首选；lcm=配合Pika等LCM加速LoRA；pika_6=固定6步Pika预设；lightx2v_8=固定8步Turbo预设；res_multistep=高精度多步；piflow=pi-H3专用。",
+    "sampler": "采样器算法：euler=通用首选；lcm=配合Pika等LCM加速LoRA；pika_6=固定6步Pika预设；lightx2v_8=固定8步Turbo预设；res_multistep=高精度多步；piflow=pi-H3专用。dpmpp_2m 可搭配 LiteCa。res_2s、随机采样器不支持 LiteCa。",
     "scheduler": "噪声调度器：default=使用Tela/采样器内置默认日程；选 simple/karras/exponential 等则会按下方 video_shift 生成对应 sigma 序列（使用 pika_6/lightx2v_8 时请保持 default）。",
     "steps": "去噪步数：配合 4 步加速 LoRA 填 4；8 步 LoRA 填 8；不用加速 LoRA 跑底模建议 25~32。",
     "cfg": "提示词引导强度：使用加速 LoRA 时一般填 1.0；无加速 LoRA 的底模可调到 4.5~5.0。",
@@ -47,10 +52,10 @@ _COMMON_PARAM_TOOLTIPS = {
     "video_shift": "视频流匹配时间偏移（Shift）：Ref2V 推荐 12.0，I2V/T2V 推荐 6.0。值越大高噪阶段停留越久、构图越稳。",
     "audio_shift": "音频流匹配时间偏移（Shift）：默认 3.0，控制生成音频与画面的节拍对齐。",
     "attention": "注意力模式：spark=稀疏注意力（显著提速且防背景闪烁，推荐）；default=由运行时自动决定；dense=全量密集注意力。",
-    "accel_mode": "额外加速方案：ref_cache_auto=DnA参考KV复用（Ref2V推荐）；tea_cache=多步TeaCache跳步（25步底模推荐）；tea+ref_cache=双开；taylor/reuse=预测或块复用；none=关闭。",
+    "accel_mode": "liteca=确定性采样的多步加速（建议 Euler 10 步以上）；ref_cache_auto=DnA参考KV复用（Ref2V推荐）；tea_cache=多步TeaCache跳步（25步底模推荐）；tea+ref_cache=双开；taylor/reuse=预测或块复用；none=关闭。",
     "audio_mode": "声音模式：generate=模型生成配音/音效（单段音频可作音色参考）；forced=原封不动保留参考视频或单条音频的原声；none=静音。",
     "sigmas": "可选：直接接入外部 ManualSigmas 等节点输出的 SIGMAS 序列（接入后会覆盖 scheduler 和 steps）。",
-    "runtime_cfg": "可选：接入 Tela Pro Runtime Settings 节点，精细覆盖显存上限、量化精度与缓存阈值。",
+    "runtime_cfg": "可选：接入 Tela Pro Runtime Settings 节点，覆盖显存、量化与缓存，启用 Spectral 或视频放大。",
 }
 
 
@@ -66,11 +71,33 @@ def _resolve_accel(attention: str, accel_mode: str, rt: dict) -> tuple[str, str,
             ref_cache = "auto"
         elif accel_mode == "tea+ref_cache":
             step_cache, thresh, ref_cache = "tea", 0.30, "auto"
+        elif accel_mode == "liteca":
+            step_cache = "liteca"
         elif accel_mode == "taylor":
             step_cache, thresh = "taylor", 0.22
         elif accel_mode == "reuse":
             step_cache, thresh = "reuse", 0.22
     return spark_val, step_cache, thresh, ref_cache
+
+
+def _video_options(rt: dict, shots: list[ShotSpec], continuity: str = "off") -> dict:
+    options = rt.get("upscale", ())
+    spectral = rt.get("spectral", "off")
+    for shot in shots:
+        if shot.refmods and shot.task_type != "ref2v":
+            raise ValueError(f"第 {shot.index} 段已连接 RefMod，请将导演台任务切换为 Ref2V。")
+        if shot.swap_enabled and len(shot.video_inputs) + len(shot.video_files) > 1:
+            raise ValueError(f"第 {shot.index} 段开启了 Viggle Remake，只能接入一路引导视频。")
+    swap = any(s.swap_enabled for s in shots)
+    if spectral != "off" and swap:
+        raise ValueError("Spectral 与人物替换（Swap / remake）冲突，请关闭 spectral 或关闭各段的 Swap。")
+    uses_tail = continuity == "tail_guide" and any(
+        s.continuity and (s.task_type == "t2v" or
+                          (s.task_type == "ref2v" and not s.video_inputs and not s.video_files))
+        for s in shots[1:]
+    )
+    validate_upscale(options, spectral=spectral, swap_enabled=swap, tail_guide=uses_tail)
+    return {"spectral": spectral, "extra_options": options}
 
 
 class TelaProTextToVideo:
@@ -124,7 +151,7 @@ class TelaProTextToVideo:
         fps = max(1.0, float(frame_rate or 24.0))
         shot = ShotSpec(
             index=1, prompt=prompt, negative_prompt="",
-            frames=frames_for_seconds(seconds, fps), continuity=False, task_type="t2v",
+            frames=frames_for_seconds(seconds, fps), continuity=False, audio_mode=audio_mode, task_type="t2v",
         )
         layout = TimelineLayout(
             width=snap_canvas(width), height=snap_canvas(height),
@@ -143,6 +170,7 @@ class TelaProTextToVideo:
             vram_budget=rt.get("vram_budget", "auto"),
             seed=int(seed), audio_mode=audio_mode, ref_cache=ref_cache,
             quant=tuple(rt.get("quant") or ()),
+            **_video_options(rt, [shot]),
         )
 
 
@@ -200,7 +228,7 @@ class TelaProImageToVideo:
         fps = max(1.0, float(frame_rate or 24.0))
         shot = ShotSpec(
             index=1, prompt=prompt, negative_prompt="",
-            frames=frames_for_seconds(seconds, fps), continuity=False, task_type="i2v",
+            frames=frames_for_seconds(seconds, fps), continuity=False, audio_mode=audio_mode, task_type="i2v",
             first_frame_tensor=first_frame, last_frame_tensor=last_frame,
         )
         layout = TimelineLayout(
@@ -220,14 +248,32 @@ class TelaProImageToVideo:
             vram_budget=rt.get("vram_budget", "auto"),
             seed=int(seed), audio_mode=audio_mode, ref_cache=ref_cache,
             quant=tuple(rt.get("quant") or ()),
+            **_video_options(rt, [shot]),
         )
+
+
+def _additional_refs(first_picture: int, first_audio: int) -> dict:
+    """Append sockets after the original inputs so saved link indices stay valid."""
+    return {
+        **{f"picture_{i}": ("IMAGE", {"tooltip": f"第 {i} 张参考图，图片批次展开后最多保留九张。"})
+           for i in range(first_picture, MAX_REF_IMAGES + 1)},
+        **{f"video_{i}": ("VIDEO", {"tooltip": f"第 {i} 路参考视频。Viggle Remake 只接受一路视频。"})
+           for i in range(2, MAX_REF_VIDEOS + 1)},
+        **{f"audio_{i}": ("AUDIO", {"tooltip": f"第 {i} 条独立参考音频。多路参考需要 ABI v5。"})
+           for i in range(first_audio, MAX_REF_AUDIOS + 1)},
+        "refmods": ("TELA_PRO_REFMODS", {"tooltip": "接 Tela Pro RefMod，仅作用于本段。不占用参考图序号。"}),
+    }
+
+
+def _connected(*values):
+    return tuple(value for value in values if value is not None)
 
 
 class TelaProReferenceToVideo:
     """参考生视频 (Ref2V)：支持图片、视频、音频 + 可选人物替换 Pins 开关。"""
 
     CATEGORY = "TelaDirectorPro"
-    DESCRIPTION = "单段参考生视频（Ref2V）：同时支持参考图片(<Picture 1..3>)、参考视频(<Video 1>)与参考音频(<Audio 1..2>)；可选接 Swap Pins 做人物替换。"
+    DESCRIPTION = "单段参考生视频（Ref2V）：支持最多 9 张图片、3 路视频、3 条音频，可接 RefMod、逐图锁帧或人物替换。"
     FUNCTION = "run"
     RETURN_TYPES = ("IMAGE", "AUDIO", "LATENT", "FLOAT", "INT", "STRING")
     RETURN_NAMES = ("images", "audio", "latent", "fps", "frame_count", "report")
@@ -258,15 +304,16 @@ class TelaProReferenceToVideo:
                 "video_1": ("VIDEO", {"tooltip": "参考视频（接 LoadVideo），在提示词里用 <Video 1> 引用，用于动作/表情/运镜引导；若含音轨且 audio_mode=forced 会沿用其原声。"}),
                 "video_1_frames": ("IMAGE", {"tooltip": "备用：若用 VHS 等节点输出的是 IMAGE 帧序列，可接这里代替 video_1。"}),
                 "audio_1": ("AUDIO", {"tooltip": "第 1 条参考音频（音色克隆或配音），在提示词里用 <Audio 1> 引用。"}),
-                "audio_2": ("AUDIO", {"tooltip": "第 2 条参考音频（多说话人场景），在提示词里用 <Audio 2> 引用（会强制走 audio_mode=generate）。"}),
+                "audio_2": ("AUDIO", {"tooltip": "第 2 条参考音频（多说话人场景），在提示词里用 <Audio 2> 引用。多路参考音频使用 generate，选择 none 可静音。"}),
                 "video_shift": ("FLOAT", {"default": 12.0, "min": 1.0, "max": 24.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["video_shift"]}),
                 "audio_shift": ("FLOAT", {"default": 3.0, "min": 0.1, "max": 24.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["audio_shift"]}),
                 "attention": (ATTENTION_CHOICES, {"default": "spark", "tooltip": _COMMON_PARAM_TOOLTIPS["attention"]}),
                 "accel_mode": (ACCEL_CHOICES, {"default": "ref_cache_auto", "tooltip": _COMMON_PARAM_TOOLTIPS["accel_mode"]}),
                 "audio_mode": (AUDIO_CHOICES, {"default": "generate", "tooltip": _COMMON_PARAM_TOOLTIPS["audio_mode"]}),
-                "pins_cfg": ("TELA_PRO_PINS", {"tooltip": "可选接 Tela Pro Swap Pins 节点（启用=开启 remake/pins 人物替换；禁用=普通参考生视频）。"}),
+                "pins_cfg": ("TELA_PRO_PINS", {"tooltip": "接 Frame Pins 为每张参考图指定关键帧，或接 Swap Pins 控制人物替换。"}),
                 "sigmas": ("SIGMAS", {"tooltip": _COMMON_PARAM_TOOLTIPS["sigmas"]}),
                 "runtime_cfg": ("TELA_PRO_RUNTIME_CFG", {"tooltip": _COMMON_PARAM_TOOLTIPS["runtime_cfg"]}),
+                **_additional_refs(4, 3),
             },
         }
 
@@ -279,23 +326,28 @@ class TelaProReferenceToVideo:
         audio_1=None, audio_2=None,
         video_shift=12.0, audio_shift=3.0, attention="spark", accel_mode="ref_cache_auto",
         audio_mode="generate", pins_cfg=None, sigmas=None, runtime_cfg=None,
+        picture_4=None, picture_5=None, picture_6=None, picture_7=None, picture_8=None, picture_9=None,
+        video_2=None, video_3=None, audio_3=None, refmods=None,
     ):
         rt = runtime_cfg or {}
         pc = pins_cfg or {}
         spark_val, step_cache, thresh, ref_cache = _resolve_accel(attention, accel_mode, rt)
         fps = max(1.0, float(frame_rate or 24.0))
-        imgs = tuple(x for x in (picture_1, picture_2, picture_3) if x is not None)
+        imgs = _connected(picture_1, picture_2, picture_3, picture_4, picture_5,
+                          picture_6, picture_7, picture_8, picture_9)
         vid = video_1 if video_1 is not None else video_1_frames
-        vids = (vid,) if vid is not None else ()
-        auds = tuple(x for x in (audio_1, audio_2) if x is not None)
+        vids = _connected(vid, video_2, video_3)
+        auds = _connected(audio_1, audio_2, audio_3)
 
         shot = ShotSpec(
             index=1, prompt=prompt, negative_prompt="",
-            frames=frames_for_seconds(seconds, fps), continuity=False, task_type="ref2v",
+            frames=frames_for_seconds(seconds, fps), continuity=False, audio_mode=audio_mode, task_type="ref2v",
             swap_enabled=bool(pc.get("enabled", False)),
             pins=str(pc.get("pins") or ""),
+            frame_pins=pc.get("frame_pins", ()),
             keyframe_until=float(pc.get("keyframe_until", 0.9)),
             image_tensors=imgs, video_inputs=vids, audio_inputs=auds,
+            refmods=tuple(refmods or ()),
         )
         layout = TimelineLayout(
             width=snap_canvas(width), height=snap_canvas(height),
@@ -314,6 +366,7 @@ class TelaProReferenceToVideo:
             vram_budget=rt.get("vram_budget", "auto"),
             seed=int(seed), audio_mode=audio_mode, ref_cache=ref_cache,
             quant=tuple(rt.get("quant") or ()),
+            **_video_options(rt, [shot]),
         )
 
 
@@ -347,8 +400,9 @@ class TelaProShotGroup:
                 "swap_enabled": ("BOOLEAN", {"default": False, "tooltip": "直接在本积木内开启人物替换（Viggle Remake）；也可外接 pins_cfg 统一接管。"}),
                 "pins": ("STRING", {"default": "", "tooltip": "关键帧锁定帧号（仅 swap_enabled=True 时生效）：例如 '0,212' 或 'none,0'，留空则不锁帧。"}),
                 "source_offset": ("INT", {"default": -1, "min": -1, "max": 100000, "tooltip": "当多段接入同一个完整原视频时：-1=自动按前面段落总帧数顺延截取，>=0=手动指定从原视频第几帧开始截。"}),
-                "pins_cfg": ("TELA_PRO_PINS", {"tooltip": "可选：外接 Tela Pro Swap Pins 覆盖本段的 swap_enabled 与 pins（若导演台也接了 pins_cfg，则导演台统一接管）。"}),
+                "pins_cfg": ("TELA_PRO_PINS", {"tooltip": "接 Frame Pins 或 Swap Pins 覆盖本段的换人和锁帧设置。导演台的 pins_cfg 优先。"}),
                 "continuity": ("BOOLEAN", {"default": True, "tooltip": "True=允许本段从上一段结尾衔接（需导演台开启 continuity）；False=本段独立生成不衔接上段。"}),
+                **_additional_refs(5, 2),
             },
         }
 
@@ -359,15 +413,18 @@ class TelaProShotGroup:
         video_1=None, audio_1=None, first_frame=None, last_frame=None,
         audio_mode="forced", swap_enabled=False, pins="", source_offset=-1,
         pins_cfg=None, continuity=True,
+        picture_5=None, picture_6=None, picture_7=None, picture_8=None, picture_9=None,
+        video_2=None, video_3=None, audio_2=None, audio_3=None, refmods=None,
     ):
         groups = list(prev_groups or ())
         pc = pins_cfg or {}
-        imgs = tuple(x for x in (picture_1, picture_2, picture_3, picture_4) if x is not None)
-        vids = (video_1,) if video_1 is not None else ()
-        auds = (audio_1,) if audio_1 is not None else ()
+        imgs = _connected(picture_1, picture_2, picture_3, picture_4, picture_5,
+                          picture_6, picture_7, picture_8, picture_9)
+        vids = _connected(video_1, video_2, video_3)
+        auds = _connected(audio_1, audio_2, audio_3)
         if first_frame is not None or last_frame is not None:
             task = "i2v"
-        elif imgs or vids or auds:
+        elif imgs or vids or auds or refmods:
             task = "ref2v"
         else:
             task = "t2v"
@@ -387,11 +444,13 @@ class TelaProShotGroup:
             task_type=task,
             swap_enabled=eff_swap,
             pins=eff_pins,
+            frame_pins=pc.get("frame_pins", ()),
             keyframe_until=eff_ku,
             audio_mode=audio_mode,
             image_tensors=imgs,
             video_inputs=vids,
             audio_inputs=auds,
+            refmods=tuple(refmods or ()),
             first_frame_tensor=first_frame,
             last_frame_tensor=last_frame,
             source_offset=eff_offset,
@@ -433,7 +492,7 @@ class TelaProDirector:
             },
             "optional": {
                 "shot_groups": ("TELA_PRO_SHOT_GROUP", {"tooltip": "可选：接入外接 ShotGroup 积木链；接入后将优先使用积木内容，忽略下方面板列表。"}),
-                "pins_cfg": ("TELA_PRO_PINS", {"tooltip": "可选：接入 Tela Pro Swap Pins 统一开关全片人物替换（接入后将接管各段内部开关）。"}),
+                "pins_cfg": ("TELA_PRO_PINS", {"tooltip": "接 Frame Pins 或 Swap Pins 统一控制每段的换人和锁帧设置。锁帧从各段第 0 帧开始计算。"}),
                 "video_shift": ("FLOAT", {"default": 12.0, "min": 1.0, "max": 24.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["video_shift"]}),
                 "audio_shift": ("FLOAT", {"default": 3.0, "min": 0.1, "max": 24.0, "step": 0.1, "tooltip": _COMMON_PARAM_TOOLTIPS["audio_shift"]}),
                 "attention": (ATTENTION_CHOICES, {"default": "spark", "tooltip": _COMMON_PARAM_TOOLTIPS["attention"]}),
@@ -456,6 +515,7 @@ class TelaProDirector:
                 "frame_rate": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.5, "tooltip": _COMMON_PARAM_TOOLTIPS["frame_rate"]}),
                 "sigmas": ("SIGMAS", {"tooltip": _COMMON_PARAM_TOOLTIPS["sigmas"]}),
                 "runtime_cfg": ("TELA_PRO_RUNTIME_CFG", {"tooltip": _COMMON_PARAM_TOOLTIPS["runtime_cfg"]}),
+                "refmods": ("TELA_PRO_REFMODS", {"tooltip": "全片共用 RefMod。各 Shot Group 的本段素材会追加在它之后。"}),
             },
         }
 
@@ -467,7 +527,7 @@ class TelaProDirector:
         shot_groups=None, pins_cfg=None,
         video_shift=12.0, audio_shift=3.0, attention="spark", accel_mode="ref_cache_auto",
         continuity="上一段尾部引导", continuity_frames=22, clear_vram_between_segments=True,
-        frame_rate=24.0, sigmas=None, runtime_cfg=None,
+        frame_rate=24.0, sigmas=None, runtime_cfg=None, refmods=None,
     ):
         rt = runtime_cfg or {}
         pc = pins_cfg or {}
@@ -480,6 +540,7 @@ class TelaProDirector:
         has_external_pins = pins_cfg is not None
         swap_en = bool(pc.get("enabled", False))
         pins_val = str(pc.get("pins") or "")
+        frame_pins = pc.get("frame_pins", ())
         ku_val = float(pc.get("keyframe_until", 0.9))
 
         if shot_groups:
@@ -498,6 +559,7 @@ class TelaProDirector:
                     task_type=eff_task,
                     swap_enabled=s_en,
                     pins=s_pins,
+                    frame_pins=frame_pins if has_external_pins else g.frame_pins,
                     keyframe_until=s_ku,
                 ))
             layout = TimelineLayout(
@@ -514,10 +576,14 @@ class TelaProDirector:
                 width=w, height=h, ref_max_size=max(w, h), frame_rate=float(frame_rate or 24.0),
                 default_swap_enabled=swap_en,
                 default_pins=pins_val,
+                default_frame_pins=frame_pins,
                 default_keyframe_until=ku_val,
                 default_audio_mode="generate",
                 override_swap_from_external=has_external_pins,
             )
+
+        if refmods:
+            shots = [replace(s, refmods=(*refmods, *s.refmods)) for s in shots]
 
         return execute_shots(
             shots, layout,
@@ -536,6 +602,7 @@ class TelaProDirector:
             audio_mode="generate",
             ref_cache=ref_cache,
             quant=tuple(rt.get("quant") or ()),
+            **_video_options(rt, shots, cont_mode),
         )
 
 
@@ -597,7 +664,10 @@ class TelaProFaceFix:
         sigmas=None, runtime_cfg=None,
     ):
         rt = runtime_cfg or {}
-        spark_val, _step_cache, _thresh, ref_cache = _resolve_accel(attention, accel_mode, rt)
+        validate_upscale(rt.get("upscale", ()), facefix=True)
+        if rt.get("spectral", "off") != "off":
+            raise ValueError("FaceFix 不支持 Spectral，请为修脸节点单独关闭 spectral。")
+        spark_val, step_cache, thresh, ref_cache = _resolve_accel(attention, accel_mode, rt)
         return execute_facefix(
             images,
             model=model, clip=clip, video_vae_obj=video_vae, audio_vae_obj=audio_vae,
@@ -608,7 +678,7 @@ class TelaProFaceFix:
             crop_megapixels=float(crop_megapixels), auto_expand=float(auto_expand),
             frame_rate=float(frame_rate or 24.0),
             video_shift=float(video_shift), audio_shift=float(audio_shift),
-            spark=spark_val, ref_cache=ref_cache,
+            spark=spark_val, ref_cache=ref_cache, step_cache=step_cache, step_cache_thresh=thresh,
             vram_budget=rt.get("vram_budget", "auto"),
             seed=int(seed),
             quant=tuple(rt.get("quant") or ()),
@@ -660,8 +730,13 @@ class TelaProImage:
     ):
         rt = runtime_cfg or {}
         spark_val = rt.get("spark") or ("on" if attention == "spark" else ("off" if attention == "dense" else "default"))
+        validate_upscale(rt.get("upscale", ()), image=True)
         refs = tuple(x for x in (picture_1, picture_2, picture_3) if x is not None)
         return execute_image_render(
+            spectral=rt.get("spectral", "off"),
+            step_cache=rt.get("step_cache", "off"),
+            step_cache_thresh=rt.get("step_cache_thresh", 0.25),
+            ref_cache=rt.get("ref_cache", "off"),
             model=model, clip=clip, vae_obj=vae,
             width=int(width), height=int(height), prompt=prompt,
             ref_images=refs, canvas_image=canvas_image, mask_image=mask,

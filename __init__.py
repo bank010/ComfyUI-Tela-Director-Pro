@@ -14,11 +14,15 @@ from .nodes.director_nodes import (
     TelaProShotGroup,
     TelaProTextToVideo,
 )
+from .nodes.ideogram import TelaProIdeogram
+from .nodes.frame_pins import TelaProFramePins
+from .nodes.refmods import TelaProRefMod, register_refmods
 from .nodes.runtime_nodes import TelaProCheckRuntime, TelaProRuntimeSettings, TelaProSwapPins
 
 _log = logging.getLogger("ComfyUI-Tela-Director-Pro")
 
 install_lora_tracker_hook()
+register_refmods()
 
 try:
     from .runtime.installer import install_runtime
@@ -36,6 +40,8 @@ NODE_CLASS_MAPPINGS = {
     "TelaProCheckRuntime": TelaProCheckRuntime,
     "TelaProRuntimeSettings": TelaProRuntimeSettings,
     "TelaProSwapPins": TelaProSwapPins,
+    "TelaProFramePins": TelaProFramePins,
+    "TelaProRefMod": TelaProRefMod,
     "TelaProTextToVideo": TelaProTextToVideo,
     "TelaProImageToVideo": TelaProImageToVideo,
     "TelaProReferenceToVideo": TelaProReferenceToVideo,
@@ -43,18 +49,22 @@ NODE_CLASS_MAPPINGS = {
     "TelaProDirector": TelaProDirector,
     "TelaProFaceFix": TelaProFaceFix,
     "TelaProImage": TelaProImage,
+    "TelaProIdeogram": TelaProIdeogram,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "TelaProCheckRuntime": "Tela Pro Check Runtime (运行时检查)",
     "TelaProRuntimeSettings": "Tela Pro Runtime Settings (高级设置)",
     "TelaProSwapPins": "Tela Pro Swap Pins (人物替换开关)",
+    "TelaProFramePins": "Tela Pro Frame Pins (逐图锁帧)",
+    "TelaProRefMod": "Tela Pro RefMod (复用参考素材)",
     "TelaProTextToVideo": "Tela Pro T2V (文生视频)",
     "TelaProImageToVideo": "Tela Pro I2V (图生视频/首尾帧)",
     "TelaProReferenceToVideo": "Tela Pro Ref2V (参考生视频)",
     "TelaProShotGroup": "Tela Pro Shot Group (分段积木)",
     "TelaProDirector": "Tela Pro Director (多段导演台)",
     "TelaProFaceFix": "Tela Pro FaceFix (视频人脸修复)",
+    "TelaProIdeogram": "Tela Pro Ideogram 4.6 (文生图/编辑)",
     "TelaProImage": "Tela Pro Image (关键帧/三视图生成)",
 }
 

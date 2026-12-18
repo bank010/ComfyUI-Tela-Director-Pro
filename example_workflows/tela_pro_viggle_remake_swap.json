@@ -69,7 +69,12 @@
     {"name": "video_vae", "type": "VAE", "link": 3},
     {"name": "audio_vae", "type": "VAE", "link": 4},
     {"name": "picture_1", "type": "IMAGE", "link": 5},
+    {"name": "picture_2", "type": "IMAGE", "link": null},
+    {"name": "picture_3", "type": "IMAGE", "link": null},
     {"name": "video_1", "type": "VIDEO", "link": 6},
+    {"name": "video_1_frames", "type": "IMAGE", "link": null},
+    {"name": "audio_1", "type": "AUDIO", "link": null},
+    {"name": "audio_2", "type": "AUDIO", "link": null},
     {"name": "pins_cfg", "type": "TELA_PRO_PINS", "link": 7}
    ],
    "outputs": [

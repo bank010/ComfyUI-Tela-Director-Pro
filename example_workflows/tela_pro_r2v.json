@@ -70,6 +70,8 @@
     {"name": "video_vae", "type": "VAE", "link": 4},
     {"name": "audio_vae", "type": "VAE", "link": 5},
     {"name": "picture_1", "type": "IMAGE", "link": 6},
+    {"name": "picture_2", "type": "IMAGE", "link": null},
+    {"name": "picture_3", "type": "IMAGE", "link": null},
     {"name": "video_1", "type": "VIDEO", "link": 7}
    ],
    "outputs": [
@@ -115,7 +117,7 @@
   [4, 4, 0, 8, 2, "VAE"],
   [5, 5, 0, 8, 3, "VAE"],
   [6, 6, 0, 8, 4, "IMAGE"],
-  [7, 7, 0, 8, 5, "VIDEO"],
+  [7, 7, 0, 8, 7, "VIDEO"],
   [8, 8, 0, 9, 0, "IMAGE"],
   [9, 8, 1, 9, 2, "AUDIO"],
   [10, 8, 3, 9, 1, "FLOAT"],

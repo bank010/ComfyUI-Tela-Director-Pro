@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import json
 import math
 
+from .refmods import RefMod
+
 FPS = 24
 MIN_FRAMES = 5
 DEFAULT_FRAMES = 73
@@ -52,10 +54,37 @@ class ShotSpec:
     last_frame_tensor: object = None
     source_offset: int = 0
     duration_sec: float | None = None
+    frame_pins: tuple[tuple[int, int], ...] = ()  # (1-based picture, 0-based frame)
+    refmods: tuple[RefMod, ...] = ()
 
     @property
     def seconds(self) -> float:
         return self.duration_sec if self.duration_sec is not None else (self.frames / FPS)
+
+    def pins_for_images(self, image_count: int) -> str:
+        """Resolve after image batches have expanded and Remake has trimmed the clip."""
+        if self.frame_pins:
+            if self.task_type != "ref2v":
+                raise ValueError(f"第 {self.index} 段使用了 Frame Pins，请将导演台的任务类型设为 Ref2V。")
+            entries = ["none"] * image_count
+            for picture, frame in self.frame_pins:
+                if not 1 <= picture <= image_count:
+                    raise ValueError(
+                        f"第 {self.index} 段缺少第 {picture} 张参考图，实际有 {image_count} 张。"
+                        f"请补图或将 picture_{picture} 设为 -1。"
+                    )
+                if not 0 <= frame < self.frames:
+                    raise ValueError(
+                        f"第 {self.index} 段 picture_{picture} 的帧号 {frame} 超出实际范围 0–{self.frames - 1}。"
+                    )
+                entries[picture - 1] = str(frame)
+            return ",".join(entries)
+
+        # The original Swap Pins node assigns a lone frame number to the last picture.
+        pins = (self.pins or "").strip() if self.swap_enabled else ""
+        if pins and image_count > 1 and "," not in pins and " " not in pins:
+            pins = ",".join(["none"] * (image_count - 1) + [pins])
+        return pins
 
 
 def snap_canvas(value: int, multiple: int = 32) -> int:
@@ -150,6 +179,7 @@ def parse_timeline_data(
     frame_rate: float = 24.0,
     default_swap_enabled: bool = False,
     default_pins: str = "",
+    default_frame_pins: tuple[tuple[int, int], ...] = (),
     default_keyframe_until: float = 0.9,
     default_audio_mode: str = "generate",
     override_swap_from_external: bool = False,
@@ -233,6 +263,7 @@ def parse_timeline_data(
             task_type=eff_task,
             swap_enabled=seg_swap,
             pins=seg_pins,
+            frame_pins=default_frame_pins,
             keyframe_until=seg_ku,
             audio_mode=seg_audio,
             image_files=merged_imgs,
