@@ -1,6 +1,6 @@
 # ComfyUI-Tela-Director-Pro
 
-**Pro 0.3.0** 对接 [Tela v0.5.24](https://github.com/sfumato-ai/tela/releases/tag/v0.5.24)。支持 MiniMax-H3 视频和图像、Viggle Remake 人物替换、Ideogram 4.6 图像生成与编辑。无需安装其他 Tela 插件。
+**Pro 0.3.1** 对接 [Tela v0.5.24](https://github.com/sfumato-ai/tela/releases/tag/v0.5.24)。支持 MiniMax-H3 视频和图像、Viggle Remake 人物替换、Ideogram 4.6 图像生成与编辑。无需安装其他 Tela 插件。
 
 ## 已有用户如何升级
 
@@ -10,7 +10,15 @@
 
 插件识别 Linux 的 `libtela.so` 和 Windows 的 `tela.dll`，也支持旧版 `libh3.so`、`h3.dll` 和 ABI v4/v5。旧工作流可沿用原配置。多路独立参考音频需要 ABI v5。旧运行时即使 ABI 相同，也不一定支持新功能。
 
-## 0.3.0 参考素材与关键帧
+## 0.3.1 多段导演台
+
+打开 **Tela Pro Director (多段导演台)**，选择 `ref2v`。面板左上角应显示 **Pro 0.3.1**。如果显示旧界面，请在重启 ComfyUI 后强制刷新页面。要直接使用时间轴，请断开 `shot_groups`，已连接的分段积木仍然优先。
+
+- **逐图锁帧** 在当前组的提示词下方。添加本组或公共参考图片后，点击“首帧”“尾帧”或输入帧号。点击“清除”恢复普通参考。锁帧绑定图片文件，帧号从本组第 0 帧起算。调整时长后请检查是否出现越界提示。外接 `pins_cfg` 时由外部控制。旧版换人工作流可继续使用原有的锁帧文本。
+- **本组 RefMod** 点击“+ 添加”选择文件并设置强度和副本数。可叠加多个文件。将新文件放入 `models/refmods/` 后，点击刷新按钮重载列表。导演台外接的 `refmods` 仍作用于全片。
+- 第二组起可单独勾选**衔接上一组**。导演台的全局衔接方式需选择“上一段末帧”或“上一段尾部引导”。取消勾选后可独立生成该组。
+
+## 参考素材与关键帧
 
 可直接打开 [RefMod 与逐图锁帧示例](example_workflows/tela_pro_refmod_pins.json)。把 Load Image 换成自己的首帧图，选择 Ref2VA 底模与对应的编码器、VAE。模板使用 73 帧、24 fps 和固定种子。首次可以将 RefMod 保持为 `none`，再选择一个文件对比结果。
 

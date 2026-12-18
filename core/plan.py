@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import json
 import math
@@ -168,6 +169,31 @@ def _normalize_task_type(val: str) -> str:
     return "ref2v"
 
 
+def _timeline_pins(rows, images: tuple[str, ...], frames: int, index: int) -> tuple[tuple[int, int], ...]:
+    """Bind by filename after combining common and local pictures, never by stale slot number."""
+    if not isinstance(rows, list):
+        raise ValueError(f"第 {index} 段 framePins 必须是数组。")
+    pins = {}
+    for row in rows:
+        if row is None or row == "":
+            continue
+        if not isinstance(row, dict):
+            raise ValueError(f"第 {index} 段的逐图锁帧条目应包含 image 和 frame。")
+        frame = row.get("frame")
+        if frame in (None, "") or (type(frame) is int and frame == -1):
+            continue
+        image = row.get("image")
+        if not isinstance(image, str) or image.strip() not in images:
+            raise ValueError(f"第 {index} 段锁帧图片 {image} 不在当前有效参考图中，请检查公共图和本段参考图。")
+        if type(frame) is not int or not 0 <= frame < frames:
+            raise ValueError(f"第 {index} 段 {image} 的锁帧帧号应为 0–{frames - 1} 的整数。")
+        picture = images.index(image.strip()) + 1
+        if picture in pins or frame in pins.values():
+            raise ValueError(f"第 {index} 段重复锁定图片或帧号，请检查 {image} 和第 {frame} 帧。")
+        pins[picture] = frame
+    return tuple(sorted(pins.items()))
+
+
 def parse_timeline_data(
     raw: str,
     *,
@@ -183,6 +209,7 @@ def parse_timeline_data(
     default_keyframe_until: float = 0.9,
     default_audio_mode: str = "generate",
     override_swap_from_external: bool = False,
+    resolve_refmods: Callable[[list, int], tuple[RefMod, ...]] | None = None,
 ) -> tuple[list[ShotSpec], TimelineLayout]:
     text = (raw or "").strip()
     if not text:
@@ -228,7 +255,7 @@ def parse_timeline_data(
 
     shots: list[ShotSpec] = []
     cursor = 0
-    for seg in raw_segs:
+    for position, seg in enumerate(raw_segs, 1):
         if seg.get("enabled") is False:
             continue
         fcount = _frame_count_from_dict(seg, eff_fps)
@@ -241,6 +268,16 @@ def parse_timeline_data(
         merged_auds = tuple(dict.fromkeys([*seg_auds, *common_auds]))[:MAX_REF_AUDIOS]
         prompt = _merge_prompt(common_prompt, str(seg.get("prompt") or ""), global_prompt)
         offset = int(seg.get("sourceOffset") if seg.get("sourceOffset") is not None else cursor)
+        refmods = ()
+        if eff_task == "ref2v" and seg.get("refMods") is not None:
+            rows = seg["refMods"]
+            if not isinstance(rows, list):
+                raise ValueError(f"第 {position} 段 refMods 必须是数组。")
+            if rows:
+                if resolve_refmods is None:
+                    raise ValueError("请通过 Tela Pro Director 加载时间轴中的 RefMod。")
+                refmods = resolve_refmods(rows, position)
+        frame_pins = default_frame_pins
         if override_swap_from_external:
             seg_swap = bool(default_swap_enabled)
             seg_pins = str(default_pins or "").strip() if seg_swap else ""
@@ -249,7 +286,14 @@ def parse_timeline_data(
             seg_swap = bool(seg.get("swapEnabled", default_swap_enabled))
             raw_pins = seg.get("pins")
             seg_pins = str(raw_pins if raw_pins not in (None, "") else default_pins).strip()
-            seg_ku = float(seg.get("keyframeUntil") if seg.get("keyframeUntil") is not None else default_keyframe_until)
+            if eff_task == "ref2v" and seg.get("framePins") is not None:
+                frame_pins = _timeline_pins(seg["framePins"], merged_imgs, fcount, position)
+            fallback = 0.0 if frame_pins else default_keyframe_until
+            seg_ku = float(seg["keyframeUntil"] if seg.get("keyframeUntil") is not None else fallback)
+            if frame_pins:
+                seg_pins = ""
+                if not 0 <= seg_ku <= 1:
+                    raise ValueError(f"第 {position} 段 keyframeUntil 应在 0 到 1 之间。")
         seg_audio = str(seg.get("audioMode") or seg.get("audio_mode") or default_audio_mode).strip().lower()
         if seg_audio not in ("generate", "forced", "none"):
             seg_audio = default_audio_mode
@@ -263,7 +307,8 @@ def parse_timeline_data(
             task_type=eff_task,
             swap_enabled=seg_swap,
             pins=seg_pins,
-            frame_pins=default_frame_pins,
+            frame_pins=frame_pins,
+            refmods=refmods,
             keyframe_until=seg_ku,
             audio_mode=seg_audio,
             image_files=merged_imgs,
