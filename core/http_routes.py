@@ -1,7 +1,9 @@
-"""Backend HTTP routes for TelaProDirector UI (media list, upload, video probing, shot detection)."""
+"""Backend HTTP routes for the Director's runtime status and media controls."""
 
 from __future__ import annotations
 
+import asyncio
+from functools import lru_cache
 import logging
 import os
 from pathlib import Path
@@ -9,6 +11,7 @@ from pathlib import Path
 from aiohttp import web
 
 from ..io_lib.media_io import find_ffmpeg
+from ..runtime.installer import find_executable, probe_abi_and_version
 
 log = logging.getLogger("ComfyUI-Tela-Director-Pro.routes")
 
@@ -17,6 +20,29 @@ VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi"}
 AUDIO_EXTS = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"}
 
 _REGISTERED = set()
+
+
+@lru_cache(maxsize=1)
+def _probe_version(executable: Path, mtime_ns: int) -> tuple[str, int]:
+    # Include mtime in the key for in-place updates to TELA_EXECUTABLE.
+    return probe_abi_and_version(executable)
+
+
+def _runtime_version() -> tuple[str | None, int | None]:
+    executable = find_executable()
+    version, abi = _probe_version(executable, executable.stat().st_mtime_ns)
+    return (None if version == "unknown" else version), abi
+
+
+async def route_runtime_version(request: web.Request) -> web.Response:
+    try:
+        version, abi = await asyncio.to_thread(_runtime_version)
+    except Exception as exc:
+        log.debug("Tela version unavailable: %s", exc)
+        version = abi = None
+    return web.json_response(
+        {"version": version, "abi_version": abi}, headers={"Cache-Control": "no-store"}
+    )
 
 
 def _input_dir() -> Path:
@@ -190,6 +216,7 @@ def register_routes() -> bool:
     if key in _REGISTERED:
         return True
     r = inst.routes
+    r.get("/tela_pro/runtime_version")(route_runtime_version)
     r.get("/tela_pro/list_media")(route_list_media)
     r.get("/tela_pro/probe_video")(route_probe_video)
     r.post("/tela_pro/probe_video")(route_probe_video)

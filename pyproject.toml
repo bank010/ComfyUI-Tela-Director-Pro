@@ -1,6 +1,6 @@
 [project]
 name = "comfyui-tela-director-pro"
-version = "0.3.4"
+version = "0.3.5"
 description = "ComfyUI integration for Tela with MiniMax-H3 video and images, multi-shot direction, Viggle Remake, TaoMate-RefVSR and Ideogram 4.6."
 readme = "README.md"
 license = { text = "Apache-2.0" }

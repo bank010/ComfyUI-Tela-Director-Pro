@@ -34,16 +34,17 @@ class TestTimelineOptions(unittest.TestCase):
     def parse(self, *segments, **kwargs):
         return parse_timeline_data(self.raw(*segments), **kwargs)[0]
 
-    def test_named_pins_and_segment_defaults(self):
-        a, b = self.parse(self.seg, dict(prompt="two", frames=22))
+    def test_legacy_frame_pins_are_ignored_without_changing_references(self):
+        old = dict(self.seg, pins="0", keyframeUntil=.4, swapEnabled=False)
+        a, b = self.parse(old, dict(prompt="two", frames=22))
         self.assertEqual(a.image_files, ("common.png", "images/b.png"))
-        self.assertEqual(a.pins_for_images(2), "0,38")
-        self.assertEqual(a.keyframe_until, 0)
+        self.assertEqual((a.frame_pins, a.pins, a.pins_for_images(2)), ((), "", ""))
+        self.assertEqual(a.keyframe_until, .9)
         self.assertFalse(a.swap_enabled)
         self.assertEqual(b.pins_for_images(1), "")
         self.assertEqual(b.keyframe_until, .9)
 
-    def test_legacy_media_and_single_values_preserve_pin_order(self):
+    def test_legacy_media_and_single_values_preserve_reference_order(self):
         common = {"index": 0, "imageFile": "common.png", "fileName": "original.png",
                   "type": "input", "subfolder": "old"}
         self.common.update(refs=common, refAudios="music.wav")
@@ -52,18 +53,18 @@ class TestTimelineOptions(unittest.TestCase):
                    refAudios=[{"audioFile": "voice.wav", "fileName": "original.wav"}])
         shot, = self.parse(seg)
         self.assertEqual(shot.image_files, ("common.png", "images/b.png"))
-        self.assertEqual(shot.pins_for_images(2), "0,38")
+        self.assertEqual(shot.pins_for_images(2), "")
         self.assertEqual(shot.video_files, ("videos/walk.mp4",))
         self.assertEqual(shot.audio_files, ("voice.wav", "music.wav"))
 
-    def test_input_descriptors_for_images_pins_and_endpoints(self):
+    def test_input_descriptors_for_images_and_i2v_endpoints(self):
         image = {"type": "input", "subfolder": "images", "filename": "b.png"}
         seg = dict(self.seg, refs=[{"imageFile": image}, {"name": "images\\b.png", "subfolder": "images"}],
                    framePins=[{"image": image, "frame": 38}],
                    firstFrame={"imageFile": "common.png"}, lastFrame=image)
         shot, = self.parse(seg)
         self.assertEqual(shot.image_files, ("common.png", "images/b.png"))
-        self.assertEqual(shot.pins_for_images(2), "none,38")
+        self.assertEqual(shot.pins_for_images(2), "")
         shot, = self.parse(seg, task_type="i2v")
         self.assertEqual((shot.first_frame_file, shot.last_frame_file), ("common.png", "images/b.png"))
 
@@ -90,19 +91,19 @@ class TestTimelineOptions(unittest.TestCase):
         a, = self.parse(seg)
         self.assertEqual(a.pins_for_images(2), "none,4")
         a, = self.parse(dict(self.seg, swapEnabled=True, pins="4", keyframeUntil=.7))
-        self.assertEqual((a.swap_enabled, a.pins_for_images(2), a.keyframe_until), (True, "0,38", .7))
+        self.assertEqual((a.swap_enabled, a.pins_for_images(2), a.keyframe_until), (True, "none,4", .7))
         a, = self.parse(dict(seg, framePins=[{"image": "missing", "frame": 0}]),
-                        override_swap_from_external=True, default_frame_pins=((2, 3),))
+                        override_swap_from_external=True, default_frame_pins=((2, 3),), default_keyframe_until=.25)
         self.assertFalse(a.swap_enabled)
         self.assertEqual(a.pins_for_images(2), "none,3")
+        self.assertEqual(a.keyframe_until, .25)
 
-    def test_bad_pins(self):
-        for rows in ([dict(image="gone", frame=0)], [dict(image="common.png", frame=39)],
-                     [dict(image="common.png", frame=False)], [dict(image="common.png", frame=1.5)],
-                     [*self.seg["framePins"], dict(image="common.png", frame=3)],
-                     [dict(image="images/b.png", frame=0), dict(image="common.png", frame=0)], "0"):
-            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "第 1 段"):
-                self.parse(dict(self.seg, framePins=rows))
+    def test_removed_panel_fields_cannot_break_old_workflows(self):
+        clean = dict(prompt="one", frames=39, refs=self.seg["refs"])
+        for rows in ([dict(image="gone", frame=0)], [dict(image="common.png", frame=39)], "0"):
+            with self.subTest(rows=rows):
+                old = dict(clean, framePins=rows, pins="3", keyframeUntil="obsolete")
+                self.assertEqual(self.parse(old), self.parse(clean))
 
     def test_non_ref_modes_and_disabled_segments(self):
         bad = dict(self.seg, framePins=["invalid"], refMods=[{"file": "../bad"}])
@@ -120,7 +121,7 @@ class TestTimelineOptions(unittest.TestCase):
         self.assertEqual(shots, self.parse(first, second))
         self.assertEqual([s.refmods for s in shots], [(), ()])
         self.assertEqual([s.continuity for s in shots], [False, True])
-        self.assertEqual(shots[0].pins_for_images(2), "0,38")
+        self.assertEqual(shots[0].pins_for_images(2), "")
 
     @unittest.skipIf(torch is None, "requires ComfyUI torch")
     def test_director_ignores_panel_files_and_honors_wired_inputs(self):
@@ -136,7 +137,9 @@ class TestTimelineOptions(unittest.TestCase):
             a, b = run.call_args.args[0]
             self.assertEqual(a.refmods, (global_ref,))
             self.assertEqual(b.refmods, (global_ref,))
-            self.assertEqual(a.pins_for_images(2), "0,38")
+            self.assertEqual(a.pins_for_images(2), "")
+            d.run(**params, timeline_data=raw, pins_cfg={"frame_pins": ((1, 0),), "keyframe_until": 0})
+            self.assertEqual([s.pins_for_images(2) for s in run.call_args.args[0]], ["0,none", "0,none"])
             groups, = nodes.TelaProShotGroup().pack(39, "wired")
             d.run(**params, timeline_data=raw, shot_groups=groups)
             shot, = run.call_args.args[0]

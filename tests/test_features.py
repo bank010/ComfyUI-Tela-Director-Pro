@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,39 @@ except ModuleNotFoundError:
 else:
     from tela_feature_test.core import runner
     from tela_feature_test.nodes import director_nodes as nodes
+
+
+@unittest.skipUnless(torch is not None and importlib.util.find_spec("aiohttp"), "needs ComfyUI dependencies")
+class TestRuntimeVersion(unittest.IsolatedAsyncioTestCase):
+    async def test_version_tracks_runtime_switches_and_replacements(self):
+        from tela_feature_test.core import http_routes as routes
+
+        self.addCleanup(routes._probe_version.cache_clear)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(routes, "find_executable") as find, \
+             patch.object(routes, "probe_abi_and_version", side_effect=[
+                 ("0.5.26", 5), ("0.5.24", 5), ("unknown", 4)
+             ]) as probe:
+            first, second = Path(tmp) / "first", Path(tmp) / "second"
+            first.touch()
+            second.touch()
+            find.return_value = first
+            for _ in range(2):
+                response = await routes.route_runtime_version(None)
+                self.assertEqual(json.loads(response.text), {"version": "0.5.26", "abi_version": 5})
+            probe.assert_called_once_with(first)
+            find.return_value = second
+            response = await routes.route_runtime_version(None)
+            self.assertEqual(json.loads(response.text)["version"], "0.5.24")
+            os.utime(second, (1, 1))
+            response = await routes.route_runtime_version(None)
+            self.assertEqual(json.loads(response.text), {"version": None, "abi_version": 4})
+
+    async def test_missing_runtime_does_not_leak_server_paths(self):
+        from tela_feature_test.core import http_routes as routes
+
+        with patch.object(routes, "find_executable", side_effect=FileNotFoundError("/private/bin/tela")):
+            response = await routes.route_runtime_version(None)
+            self.assertEqual(json.loads(response.text), {"version": None, "abi_version": None})
 
 
 class TestSettings(unittest.TestCase):

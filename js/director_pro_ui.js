@@ -53,10 +53,6 @@ const I18N = {
         promptHintT2V: "纯文生画面、动作、运镜与声音",
         promptPh: "输入本组提示词...",
         t2vHint: "文生视频模式 (T2V)：只需填写本组时长与提示词，无需上传参考媒体。",
-        pinTitle: "指定帧", pinOptional: "指定首帧、尾帧或中间帧（可选）", pinRange: n => "可选帧号 0–" + n,
-        unpinned: "不锁帧", first: "首帧", last: "尾帧", unpin: "清除",
-        badPin: "帧号超出本段范围或不是整数。", duplicatePin: "多张图片不能锁在同一帧。",
-        legacyPins: "清除旧锁帧设置，改用逐图控制", until: "释放阈值", untilHint: "0 全程锁定，使用 Spectral 时保持 0",
         swapPinsLbl: "人物替换",
         swapControlledExt: "换人和锁帧由外部 pins_cfg 控制",
         swapOn: "启用",
@@ -114,10 +110,6 @@ const I18N = {
         promptHintT2V: "Describe scene, camera, action, and sound",
         promptPh: "Enter segment prompt...",
         t2vHint: "Text-to-Video (T2V): only duration and prompt are needed.",
-        pinTitle: "Frame pins", pinOptional: "Pin first, last or intermediate frames (optional)", pinRange: n => "Frames 0–" + n,
-        unpinned: "Off", first: "First", last: "Last", unpin: "Clear",
-        badPin: "Choose a whole frame number within this segment.", duplicatePin: "Choose distinct frame numbers.",
-        legacyPins: "Clear legacy pins to edit individual frames", until: "Release", untilHint: "0 keeps pins throughout. Use 0 with Spectral.",
         swapPinsLbl: "Character swap",
         swapControlledExt: "Swap and pins controlled by pins_cfg",
         swapOn: "Enabled",
@@ -205,18 +197,6 @@ function ensureStyles() {
             border-radius: 4px; padding: 3px 6px; font-size: 11px; box-sizing: border-box;
         }
         .tp-grid-2 { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 10px; }
-        .tp-wrap .tp-control-panel { background: #191f29; border-color: #2a3446; padding: 8px; gap: 6px; }
-        .tp-control-panel .tp-media-sec-title { color: #a6ccf7; align-items: center; }
-        .tp-field-hint, .tp-field-error { font-size: 11px; color: #a1afc1; }
-        .tp-field-error { color: #ffb293; }
-        .tp-control-panel > span:empty { display: none; }
-        .tp-pins > summary { color: #a6ccf7; cursor: pointer; font-size: 11px; font-weight: 600; }
-        .tp-pins[open] > summary { margin-bottom: 6px; }
-        .tp-pin-row { display: grid; gap: 5px; align-items: center; grid-template-columns: minmax(0, 1fr) 64px auto auto auto; }
-        .tp-control-panel .tp-btn { padding: 3px 6px; }
-        .tp-control-panel input { width: 100%; min-width: 0; height: 25px; }
-        .tp-control-panel [aria-invalid=true] { border-color: #df8961; }
-        .tp-field-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; }
         .tp-wrap .tp-version { color: #96b8e4; font-size: 11px; font-weight: 600; }
         .tp-media-sec {
             background: #13171e; border: 1px solid #262e3c; border-radius: 5px;
@@ -284,6 +264,25 @@ function ensureStyles() {
         .tp-picker-item:hover { background: #293342; border-color: #4b8f6f; }
     `;
     document.head.appendChild(style);
+}
+
+async function updateRuntimeLabel(label) {
+    let info;
+    try {
+        const resp = await api.fetchApi("/tela_pro/runtime_version", { cache: "no-store" });
+        if (resp.ok) info = await resp.json();
+    } catch {
+        // The editor must still work offline or with an older backend.
+    }
+    const version = /^v?(\d+\.\d+\.\d+)$/.exec(info?.version)?.[1];
+    label.textContent = version ? `Tela v${version}` : "Tela —";
+    label.title = Number.isInteger(info?.abi_version) ? `Tela C ABI v${info.abi_version}` : "";
+}
+
+function refreshRuntimeLabels() {
+    for (const node of app.graph?._nodes || app.graph?.nodes || []) {
+        if (node._telaRuntimeLabel) updateRuntimeLabel(node._telaRuntimeLabel);
+    }
 }
 
 async function fetchMediaList(kind) {
@@ -392,7 +391,6 @@ function defaultSegment() {
         audioMode: "generate",
         continuity: true,
         swapEnabled: false,
-        pins: "",
         prompt: "",
         refs: [],
         refVideos: [],
@@ -413,7 +411,7 @@ function defaultState() {
 }
 
 // Old Director timelines store both the uploaded path and an unrelated display name.
-// Read a path for previews and pins without replacing the original record on save.
+// Read a path for previews without replacing the original record on save.
 function mediaName(ref, depth = 0) {
     if (typeof ref === "string") return ref.trim().replaceAll("\\", "/");
     if (!ref || typeof ref !== "object" || depth > 3) return "";
@@ -637,17 +635,11 @@ function makeSlot(label, ref, kind, t, onChange) {
     return slot;
 }
 
-// Identify a pin by its media file. Removing an earlier picture must not move it.
+// Count shared and local references in the same order as the renderer.
 function segmentImages(common, seg) {
     const refs = [...(common.commonEnabled ? common.refs || [] : []), ...(seg.refs || [])];
     const names = refs.map(ref => mediaName(ref));
     return [...new Set(names.filter(Boolean))].slice(0, 9);
-}
-
-function pruneRemovedPins(common, seg) {
-    if (!seg.framePins?.length) return;
-    const names = segmentImages(common, seg);
-    seg.framePins = seg.framePins.filter(pin => names.includes(mediaName(pin?.image)));
 }
 
 function element(tag, className, text) {
@@ -658,87 +650,28 @@ function element(tag, className, text) {
     return el;
 }
 
-function numberField(label, value, min, max, step, commit) {
-    const input = element("input", "tp-input");
-    input.type = "number";
-    input.setAttribute("aria-label", label);
-    input.title = label;
-    Object.assign(input, { min, max, step, value });
-    input.onchange = () => {
-        if (input.value === "" || !input.validity.valid) {
-            input.value = value;
-            return;
-        }
-        value = input.valueAsNumber;
-        commit(value);
-    };
-    return input;
-}
-
-function pinPanel(seg, images, frameCount, t, save, redraw) {
-    const panel = element("div", "tp-media-sec tp-control-panel");
-    const head = element("div", "tp-media-sec-title");
-    head.append(element("span", "", t.pinTitle), element("span", "", t.pinRange(frameCount - 1)));
-    panel.append(head);
-    if (seg.swapEnabled && String(seg.pins || "").trim() && !seg.framePins?.length) {
-        const legacy = element("button", "tp-btn", t.legacyPins + " · " + seg.pins);
-        legacy.onclick = () => { seg.pins = ""; save(); redraw(); };
-        panel.appendChild(legacy);
-        return panel;
-    }
-    const pins = Array.isArray(seg.framePins) ? seg.framePins.filter(Boolean) : [];
-    const fields = [];
-    const warning = element("span", "tp-field-error");
-    function validate() {
-        const values = fields.map(f => f.value).filter(Boolean);
-        const duplicate = values.length !== new Set(values).size;
-        const outside = fields.some(f => !f.validity.valid);
-        warning.textContent = outside ? t.badPin : duplicate ? t.duplicatePin : "";
-        for (const f of fields) {
-            f.setAttribute("aria-invalid", String(!f.validity.valid ||
-                (f.value !== "" && values.filter(n => n === f.value).length > 1)));
-        }
-    }
-    images.forEach((image, i) => {
-        const row = element("div", "tp-pin-row");
-        const label = element("span", "tp-field-name", t.picSlot(i+1) + " · " + image.split("/").pop());
-        label.title = image;
-        const current = pins.find(p => mediaName(p.image) === image)?.frame;
-        const field = element("input", "tp-input");
-        field.type = "number";
-        field.setAttribute("aria-label", t.picSlot(i+1) + " " + t.pinTitle);
-        Object.assign(field, { min: 0, max: frameCount - 1, step: 1, placeholder: t.unpinned,
-                               value: current >= 0 ? current : "" });
-        fields.push(field);
-        const apply = () => {
-            seg.framePins = (seg.framePins || []).filter(p => p && mediaName(p.image) !== image);
-            if (field.value !== "") seg.framePins.push({ image, frame: field.valueAsNumber });
-            validate();
-            save();
-        };
-        field.oninput = apply;
-        row.append(label, field);
-        for (const [title, value] of [[t.first, 0], [t.last, frameCount - 1], [t.unpin, ""]]) {
-            const btn = element("button", "tp-btn", title);
-            btn.onclick = () => { field.value = value; apply(); };
-            row.appendChild(btn);
-        }
-        panel.appendChild(row);
-    });
-    panel.append(warning);
-    validate();
-    const row = element("label", "tp-row tp-field-hint", t.until);
-    const until = numberField(t.until, seg.keyframeUntil ?? 0, 0, 1, .05, v => { seg.keyframeUntil = v; save(); });
-    until.style.width = "60px";
-    row.append(until, element("span", "", t.untilHint));
-    panel.append(row);
-    return panel;
-}
-
 // Keep existing cables when loading an older graph. New directors only need the normal media inputs.
 function removeUnusedLegacyInput(node) {
     const index = node.inputs?.findIndex(port => port.name === "refmods" && port.link == null);
     if (index >= 0) node.removeInput?.(index);
+}
+
+// Strip retired inline controls on load so old examples also save as ordinary references.
+// Explicit swap settings and external pins_cfg connections remain independent.
+function removeRetiredControls(state) {
+    const nested = state.batchWorkspaces?.r2v?.segments;
+    const groups = Array.isArray(nested) ? [...state.segments, ...nested] : state.segments;
+    let changed = false;
+    for (const seg of groups) {
+        if (!seg || typeof seg !== "object") continue;
+        const keys = seg.swapEnabled ? ["refMods", "framePins"] : ["refMods", "framePins", "keyframeUntil", "pins"];
+        for (const key of keys) {
+            if (!Object.hasOwn(seg, key)) continue;
+            delete seg[key];
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 function attachDirectorUI(node) {
@@ -754,20 +687,16 @@ function attachDirectorUI(node) {
 
     const container = document.createElement("div");
     container.className = "tp-wrap";
+    const runtimeLabel = node._telaRuntimeLabel = document.createElement("span");
+    runtimeLabel.textContent = "Tela …";
+    updateRuntimeLabel(runtimeLabel);
 
     // Drop the retired per-segment data even if an imported workflow is saved without edits.
     let _lastSeenTlVal = "";
     const readTimeline = (raw) => {
         const parsed = parseState(raw);
-        let migrated = false;
-        for (const seg of parsed.segments) {
-            if (seg && Object.hasOwn(seg, "refMods")) {
-                delete seg.refMods;
-                migrated = true;
-            }
-        }
         _lastSeenTlVal = String(raw || "");
-        if (migrated) {
+        if (removeRetiredControls(parsed)) {
             _lastSeenTlVal = JSON.stringify(parsed);
             node._telaProInternalWrite = true;
             try { timelineWidget.value = _lastSeenTlVal; }
@@ -814,7 +743,6 @@ function attachDirectorUI(node) {
             });
         }
     }
-    let updateStrip = null;
     const syncToWidget = () => {
         const fpsVal = getFps();
         state.frameRate = fpsVal;
@@ -830,7 +758,6 @@ function attachDirectorUI(node) {
         } finally {
             node._telaProInternalWrite = false;
         }
-        updateStrip?.();
         node.setDirtyCanvas?.(true, true);
     };
     const isShotGroupsConnected = () => Boolean((node.inputs || []).find((i) => i.name === "shot_groups")?.link != null);
@@ -914,7 +841,7 @@ function attachDirectorUI(node) {
         const badge = document.createElement("span");
         badge.className = "tp-badge";
         badge.textContent = `${modeLabel} · ${enabledSegs.length}/${state.segments.length} · ${totalSec.toFixed(1)}s · ${fps}fps`;
-        leftBar.append(element("span", "tp-version", "Pro 0.3.4"), addBtn, delBtn, badge);
+        leftBar.append(element("span", "tp-version", "Pro 0.3.5"), addBtn, delBtn, badge);
 
         const rightBar = document.createElement("div");
         rightBar.className = "tp-toolbar-right";
@@ -970,7 +897,6 @@ function attachDirectorUI(node) {
 
         const track = document.createElement("div");
         track.className = "tp-track";
-        updateStrip = null;
         state.segments.forEach((seg, idx) => {
             const sec = Math.max(0.1, Number(seg.seconds ?? 3.0));
             const blk = document.createElement("div");
@@ -990,16 +916,10 @@ function attachDirectorUI(node) {
             } else if (mode === "i2v") {
                 sub.textContent = `${seg.firstFrame ? "FF" : "T2V"}${seg.lastFrame ? "+LF" : ""}`;
             } else {
-                const describe = () => {
-                    const np = segmentImages(state.global, seg).length;
-                    const nv = (seg.refVideos || []).filter(ref => mediaName(ref)).length;
-                    const na = (seg.refAudios || []).filter(ref => mediaName(ref)).length;
-                    const pins = !isPinsConnected() && seg.framePins?.length;
-                    sub.textContent = `P${np} V${nv} A${na}`
-                        + (pins ? ` · ${t.pinTitle} × ${pins}` : "") + (seg.swapEnabled && !isPinsConnected() ? " · Swap" : "");
-                };
-                describe();
-                if (idx === selectedIdx) updateStrip = describe;
+                const np = segmentImages(state.global, seg).length;
+                const nv = (seg.refVideos || []).filter(ref => mediaName(ref)).length;
+                const na = (seg.refAudios || []).filter(ref => mediaName(ref)).length;
+                sub.textContent = `P${np} V${nv} A${na}` + (seg.swapEnabled && !isPinsConnected() ? " · Swap" : "");
             }
             blk.append(top, sub);
             track.appendChild(blk);
@@ -1023,7 +943,6 @@ function attachDirectorUI(node) {
             cToggle.className = "tp-btn" + (common.commonEnabled ? " primary" : "");
             cToggle.textContent = common.commonEnabled ? t.disableCommon : t.enableCommon;
             const syncCommonImages = () => {
-                for (const segment of state.segments) pruneRemovedPins(common, segment);
                 syncToWidget();
                 renderUI();
             };
@@ -1158,8 +1077,8 @@ function attachDirectorUI(node) {
                 const swapLbl = document.createElement("label");
                 swapLbl.textContent = t.swapPinsLbl + ":";
                 swapLbl.title = state.lang === "en"
-                    ? "Use Viggle Remake with one guide video. Frame pins also work with swap off."
-                    : "开启后使用 Viggle Remake，需要一路引导视频。普通 Ref2V 也可使用逐图锁帧。";
+                    ? "Use Viggle Remake with one guide video."
+                    : "开启后使用 Viggle Remake，需要一路引导视频。";
                 const swapSel = document.createElement("select");
                 swapSel.className = "tp-select";
                 for (const [val, txt] of [["off", t.swapOff], ["on", t.swapOn]]) {
@@ -1177,7 +1096,7 @@ function attachDirectorUI(node) {
                 swapLbl.appendChild(swapSel);
                 hLeft.appendChild(swapLbl);
 
-                if (seg.swapEnabled && seg.pins && !seg.framePins?.length) {
+                if (seg.swapEnabled && seg.pins) {
                     const pinInp = document.createElement("input");
                     pinInp.type = "text";
                     pinInp.className = "tp-input";
@@ -1258,7 +1177,6 @@ function attachDirectorUI(node) {
                     imgGrid.appendChild(makeSlot(t.picSlot(i + 1), seg.refs[i] || "", "image", t, (v) => {
                         seg.refs[i] = v;
                         seg.refs = seg.refs.filter(Boolean);
-                        pruneRemovedPins(state.global, seg);
                         syncToWidget();
                         renderUI();
                     }));
@@ -1306,19 +1224,6 @@ function attachDirectorUI(node) {
             pTitle.className = "tp-media-sec-title";
             pTitle.innerHTML = `<span>${t.promptTitle}</span><span>${mode === "i2v" ? t.promptHintI2V : t.promptHintR2V}</span>`;
             rightCol.append(pTitle, ta);
-            if (mode === "ref2v" && !isPinsConnected()) {
-                const images = segmentImages(state.global, seg);
-                const hasPins = Boolean(seg.framePins?.length || (seg.swapEnabled && String(seg.pins || "").trim()));
-                if (images.length || hasPins) {
-                    const details = element("details", "tp-pins");
-                    const count = calcFramesFromSeconds(seg.seconds ?? 3, fps);
-                    details.open = hasPins;
-                    details.append(element("summary", "", t.pinOptional),
-                        pinPanel(seg, images, count, t, syncToWidget, renderUI));
-                    details.ontoggle = () => requestAnimationFrame(measureAndFit);
-                    rightCol.append(details);
-                }
-            }
             body.append(leftCol, rightCol);
             card.appendChild(body);
         }
@@ -1327,7 +1232,7 @@ function attachDirectorUI(node) {
 
         const statusBar = document.createElement("div");
         statusBar.className = "tp-status-bar";
-        statusBar.innerHTML = `<span>${t.statusReady(enabledSegs.length, totalSec, totalFrames, fps)}</span><span>Tela C ABI v5</span>`;
+        statusBar.append(t.statusReady(enabledSegs.length, totalSec, totalFrames, fps), runtimeLabel);
         container.appendChild(statusBar);
 
         requestAnimationFrame(measureAndFit);
@@ -1424,6 +1329,9 @@ function attachDirectorUI(node) {
 
 app.registerExtension({
     name: "TelaDirectorPro.UI",
+    setup() {
+        api.addEventListener("reconnected", refreshRuntimeLabels);
+    },
     async afterConfigureGraph() {
         const g = app.graph;
         for (const n of g?._nodes || g?.nodes || []) {
@@ -1450,6 +1358,7 @@ app.registerExtension({
             const previous = nodeType.prototype.onExecuted;
             nodeType.prototype.onExecuted = function (message) {
                 const result = previous?.apply(this, arguments);
+                refreshRuntimeLabels();
                 if (!message?.text?.length || !this.addDOMWidget) return result;
                 if (!this._telaRuntimeStatus) {
                     const status = document.createElement("textarea");

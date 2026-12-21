@@ -6,11 +6,12 @@ const { join } = require("node:path");
 const { runInNewContext } = require("node:vm");
 
 const ui = readFileSync(join(__dirname, "../js/director_pro_ui.js"), "utf8");
-const { parseState, makeSlot, segmentImages, mediaName, pruneRemovedPins } = runInNewContext(
-    ui.replace(/^import .*$/gm, "") + "\n({parseState, makeSlot, segmentImages, mediaName, pruneRemovedPins})",
+const api = { fetchApi: async () => ({ ok: false }) };
+const { parseState, makeSlot, segmentImages, mediaName, removeRetiredControls, updateRuntimeLabel } = runInNewContext(
+    ui.replace(/^import .*$/gm, "") + "\n({parseState, makeSlot, segmentImages, mediaName, removeRetiredControls, updateRuntimeLabel})",
     {
         app: { registerExtension() {} },
-        api: { fetchApi: async () => ({ ok: false }) },
+        api,
         document: {
             createElement: tag => ({
                 tag, children: [], style: {}, classList: { add() {} },
@@ -20,6 +21,24 @@ const { parseState, makeSlot, segmentImages, mediaName, pruneRemovedPins } = run
         },
     },
 );
+
+test("runtime label tracks the installed Tela release independently of its ABI", async () => {
+    const label = {};
+    for (const [version, abi, expected] of [
+        ["0.5.26", 5, "Tela v0.5.26"], ["v0.5.23", 5, "Tela v0.5.23"], ["unknown", 4, "Tela —"],
+    ]) {
+        api.fetchApi = async path => ({
+            ok: path === "/tela_pro/runtime_version", json: async () => ({ version, abi_version: abi }),
+        });
+        await updateRuntimeLabel(label);
+        assert.equal(label.textContent, expected);
+        assert.equal(label.title, "Tela C ABI v" + abi);
+    }
+    api.fetchApi = async () => { throw new Error("offline"); };
+    await updateRuntimeLabel(label);
+    assert.equal(label.textContent, "Tela —");
+    assert.equal(label.title, "");
+});
 
 test("version 5 image records display both groups and preserve metadata on reload", () => {
     const refs = [0, 1, 2].map(index => ({
@@ -44,7 +63,7 @@ test("version 5 image records display both groups and preserve metadata on reloa
     }
 });
 
-test("mixed records, single media, first/last frames and pins use the same path", () => {
+test("mixed records, single media, and first/last frames use the same path", () => {
     const input = { filename: "a.png", subfolder: "shots", type: "input" };
     const s = parseState(JSON.stringify({
         global: { commonEnabled: true, refs: input },
@@ -56,8 +75,8 @@ test("mixed records, single media, first/last frames and pins use the same path"
     }));
     const g = s.segments[0];
     assert.deepEqual([...segmentImages(s.global, g)], ["shots/a.png", "b.png"]);
-    pruneRemovedPins(s.global, g);
-    assert.equal(g.framePins.length, 1);
+    assert.equal(removeRetiredControls(s), true);
+    assert.equal(g.framePins, undefined);
     for (const [kind, ref, file] of [
         ["image", g.firstFrame, "shots/a.png"], ["image", g.lastFrame, "z.png"],
         ["video", g.refVideos[0], "v.mp4"], ["audio", g.refAudios[0], "a.wav"],
@@ -65,6 +84,26 @@ test("mixed records, single media, first/last frames and pins use the same path"
         const slot = makeSlot("media", ref, kind, {});
         assert.equal(slot.children.find(el => el.className === "tp-slot-lbl").title, file);
     }
+});
+
+test("retired timeline pins are removed on load without changing media or swap controls", () => {
+    const segment = {
+        refs: [{ imageFile: "boat.png", fileName: "original.png" }], prompt: "Drift", seconds: 1.6,
+        framePins: [{ image: "boat.png", frame: 0 }], keyframeUntil: 0, pins: "0", refMods: [],
+    };
+    const timeline = parseState(JSON.stringify({
+        segments: [segment, { ...segment, swapEnabled: true, keyframeUntil: 0.7 }],
+        batchWorkspaces: { r2v: { segments: [segment] } },
+    }));
+    assert.equal(removeRetiredControls(timeline), true);
+    assert.equal(removeRetiredControls(timeline), false);
+    const saved = JSON.parse(JSON.stringify(timeline));
+    for (const group of [saved.segments[0], saved.batchWorkspaces.r2v.segments[0]]) {
+        assert.deepEqual(group, { refs: segment.refs, seconds: 1.6, prompt: "Drift" });
+    }
+    assert.equal(saved.segments[1].pins, "0");
+    assert.equal(saved.segments[1].keyframeUntil, 0.7);
+    assert.equal(saved.segments[1].framePins, undefined);
 });
 
 test("incomplete records render empty slots without converting objects into filenames", () => {
