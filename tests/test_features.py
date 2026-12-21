@@ -133,6 +133,44 @@ class TestRunner(unittest.TestCase):
         self.prepare("0.5.24")
         self.assertIn("spectral=speed:0.02:0.6", _build_options(self.engine, self.segs[0]))
 
+    def test_spectral_delta_limit_depends_on_runtime_and_not_fixed_scale(self):
+        for mode in ("on", "speed"):
+            with self.subTest(mode=mode):
+                self.engine["spectral"] = f"{mode}:0.8:0"
+                self.prepare("0.5.25")
+                with self.assertRaisesRegex(ValueError, "spectral_delta.*0.25"):
+                    self.prepare("0.5.26")
+                for params in ("0.25:0.8", "0.8@0,1@2"):
+                    self.engine["spectral"] = f"{mode}:{params}"
+                    self.prepare("0.5.26")
+                    self.assertIn(f"spectral={mode}:{params}", _build_options(self.engine, self.segs[0]))
+
+    def test_spectral_uses_effective_sampler_and_sigmas_for_each_shot(self):
+        self.engine.update(sampler="euler", knots="1,0.9,0")
+        self.segs[1]["sampler"] = "res_2s"
+        with self.assertRaisesRegex(ValueError, "采样器"):
+            self.prepare("0.5.26")
+        self.segs[1]["sampler"] = "lcm"
+        for knots in ("1", "nan,0", "1.2,0", "1,0.5,0.5,0", "1,0.2,0.8,0", "1,-0.2"):
+            with self.subTest(knots=knots), self.assertRaisesRegex(ValueError, "Spectral.*SIGMAS"):
+                self.segs[1]["knots"] = knots
+                self.prepare("0.5.26")
+        self.segs[1]["knots"] = "0.999,0.5,0"
+        self.prepare("0.5.26")
+        self.assertIn("knots=0.999,0.5,0", _build_options(self.engine, self.segs[1]))
+
+    def test_spectral_acceleration_and_sampler_presets_after_audio_fix(self):
+        presets = {"lcm": "lcm", "pika_6": "lcm", "lightx2v_8": "euler"}
+        for sampler, native in presets.items():
+            self.engine["sampler"] = sampler
+            for version in ("0.5.25", "0.5.26"):
+                with self.subTest(version=version, sampler=sampler):
+                    self.prepare(version)
+                    opts = _build_options(self.engine, self.segs[0])
+                    self.assertIn("spark=on", opts)
+                    self.assertIn("spectral=speed", opts)
+                    self.assertIn(f"sampler={native}", opts)
+
     def test_spectral_rejects_incompatible_jobs(self):
         for flag in (dict(canvas="x"), dict(swap_enabled=True), dict(knots="0.8,0.5,0"),
                      dict(extra_options=["latent-upscaler=model:x2"])):
@@ -170,6 +208,15 @@ class TestRunner(unittest.TestCase):
             state = {}
             runner._update_progress(path, state)
             self.assertEqual(state["cur"], 50)
+
+    def test_percent_progress_keeps_the_previous_shots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "progress.json"
+            state = {}
+            for percent in (15, 69, 100):
+                path.write_text(json.dumps(dict(segment=2, segments=2, percent=percent)))
+                runner._update_progress(path, state)
+                self.assertEqual(state["cur"], 100 + percent)
 
     def test_facefix_keeps_unaligned_size_and_tail(self):
         def render(exe, manifest, path):

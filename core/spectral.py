@@ -69,6 +69,18 @@ def _step_count(engine: dict, segment: dict) -> int:
     return {"pika_6": 6, "lightx2v_8": 8}.get(sampler, segment.get("steps") or engine.get("steps", 0))
 
 
+def _validate_knots(knots: str) -> None:
+    # These are the explicit knots passed to H3, including ComfyUI scheduler output.
+    fields = [item.strip() for item in knots.split(",")]
+    if len(fields) < 2 or not all(_NUMBER.fullmatch(item) for item in fields):
+        raise ValueError("Spectral 的 SIGMAS 必须包含至少两个非负数。")
+    values = [float(item) for item in fields]
+    if not 0.999 <= values[0] <= 1:
+        raise ValueError("Spectral 需要从纯噪声开始，请使用首项在 0.999 到 1 之间的 SIGMAS。")
+    if any(a <= b for a, b in zip(values, values[1:])):
+        raise ValueError("Spectral 的 SIGMAS 必须严格递减。")
+
+
 def validate_spectral(spectral: str, engine: dict | None = None, segments: list[dict] | None = None) -> str:
     """Return the mode for version checks. Validate per-shot limits when available."""
     if spectral == "off":
@@ -83,12 +95,19 @@ def validate_spectral(spectral: str, engine: dict | None = None, segments: list[
             raise ValueError("Spectral 的 delta 必须大于 0 且小于 1。")
         if has_scale and (not _NUMBER.fullmatch(scale) or not 0 <= float(scale) <= 1):
             raise ValueError("Spectral 的 min_scale 须在 0 到 1 之间。")
+    engine = engine or {}
     for seg in segments or ():
+        sampler = seg.get("sampler") or engine.get("sampler")
+        if sampler and sampler not in ("euler", "lcm", "pika_6", "lightx2v_8", "piflow", "res_multistep", "dpmpp_2m"):
+            raise ValueError("当前采样器不支持 Spectral，请改用 euler、lcm、piflow、res_multistep 或 dpmpp_2m。")
+        knots = seg.get("knots") or engine.get("knots")
+        if knots:
+            _validate_knots(knots)
         if seg.get("pins") and seg.get("keyframe_until", 0.9) > 0:
             raise ValueError("Spectral 与动态锁帧冲突，请将 keyframe_until 设为 0 或关闭 Spectral。")
         if not stages:
             continue
-        steps = _step_count(engine or {}, seg)
+        steps = _step_count(engine, seg)
         if steps and max(stages) >= steps:
             raise ValueError(f"Spectral 步号 {max(stages)} 超出范围，本段可选 0 至 {steps - 1}。")
         if seg.get("height") and seg.get("width"):
@@ -100,6 +119,13 @@ def validate_spectral(spectral: str, engine: dict | None = None, segments: list[
 
 
 def spectral_for_version(spectral: str, current: tuple[int, ...]) -> str:
+    # v0.5.26 caps online delta. The scale in a fixed schedule is still allowed up to 1.
+    params = spectral.partition(":")[2]
+    if current >= (0, 5, 26) and params and "@" not in params and float(params.partition(":")[0]) > 0.25:
+        raise ValueError(
+            "Tela v0.5.26 起，Spectral 自动模式的 spectral_delta 不能超过 0.25。"
+            "若希望从较小画面起步，请将 spectral_delta 设为 0.01，并调整 spectral_min_scale。"
+        )
     # v0.5.24 moved fixed schedules under the on/speed prefixes.
     if current == (0, 5, 23) and spectral.startswith("on:") and "@" in spectral:
         return "fixed:" + spectral[3:]

@@ -39,6 +39,62 @@ ENGINE = dict(checkpoint="model", text_encoder="text", tokenizer="tok", vram_bud
 
 
 class TestABI(unittest.TestCase):
+    def test_optional_progress_pass_abi(self):
+        fake = _library("tela_", 5)
+        with patch.object(c, "CDLL", return_value=fake):
+            lib, *_ = c_abi.load_h3_library(ROOT / "engine")
+            self.assertFalse(hasattr(lib, "tela_get_progress_pass"))
+            self.assertEqual(c_abi.progress_band(None, 1), (0., 1.))
+
+            def query(engine, index, count, lo, hi):
+                c.cast(lo, c.POINTER(c.c_double))[0] = .75
+                c.cast(hi, c.POINTER(c.c_double))[0] = 1.
+                return 0
+
+            fake.tela_get_progress_pass = Mock(side_effect=query)
+            lib, *_ = c_abi.load_h3_library(ROOT / "engine")
+            fn = lib.tela_get_progress_pass
+            self.assertEqual(fn.argtypes, [c.c_void_p, c.POINTER(c.c_int), c.POINTER(c.c_int),
+                                            c.POINTER(c.c_double), c.POINTER(c.c_double)])
+            self.assertEqual(c_abi.progress_band(fn, 1), (.75, 1.))
+            fn.side_effect = None
+            fn.return_value = -1
+            self.assertEqual(c_abi.progress_band(fn, 1), (0., 1.))
+
+    def test_weighted_progress_across_passes_and_shots(self):
+        fake = _library("tela_", 5)
+        fake.tela_open_ex.return_value = 7
+        band = [0., .75]
+
+        def query(engine, index, count, lo, hi):
+            c.cast(lo, c.POINTER(c.c_double))[0] = band[0]
+            c.cast(hi, c.POINTER(c.c_double))[0] = band[1]
+            return 0
+
+        def render(engine, inputs, outputs):
+            cb = fake.tela_open_ex.call_args.args[2]
+            for stage in (2, 3, 4, 7, 0, 8, 2, 4, 5, 6, 7):
+                if stage == 0:
+                    band[:] = [.75, 1.]
+                ev = c_abi.ProgressEvent(stage=stage, step=0, steps=1, block=1, blocks=2)
+                cb(None, c.byref(ev))
+                events.append(json.loads(progress.read_text()))
+            return 0
+
+        fake.tela_get_progress_pass = Mock(side_effect=query)
+        fake.tela_render.side_effect = render
+        events = []
+        with TemporaryDirectory() as tmp, patch.object(c, "CDLL", return_value=fake), patch.object(worker, "_save_output"):
+            manifest = Path(tmp) / "job.json"
+            progress = Path(tmp) / "progress.json"
+            seg = dict(prompt="test", width=32, height=32, frames=5, seed=1, output_npz="unused")
+            job = dict(library="mock", engine=ENGINE, progress_file=str(progress), segments=[seg],
+                       progress_offset=1, progress_segments=3)
+            manifest.write_text(json.dumps(job))
+            worker._run_job(manifest)
+            self.assertEqual([e["percent"] for e in events], [18, 43, 68, 68, 68, 68, 68, 85, 86, 95, 99])
+            self.assertEqual(json.loads(progress.read_text()), {"percent": 100, "segment": 2, "segments": 3})
+
     def test_loader_matches_one_complete_symbol_family(self):
         for prefix, abi in (("h3_", 4), ("h3_", 5), ("tela_", 5)):
             fake = _library(prefix, abi)

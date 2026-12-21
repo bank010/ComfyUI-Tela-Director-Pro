@@ -24,6 +24,7 @@ from runtime.c_abi import (  # noqa: E402
     Outputs,
     OutputSpec,
     load_h3_library,
+    progress_band,
 )
 
 
@@ -189,6 +190,24 @@ def _save_output(lib, engine, out: Outputs, path: str) -> None:
     np.savez(path, **save_dict)
 
 
+def _render_percent(ev, band: tuple[float, float]) -> int | None:
+    """Map Tela's zero-based steps and one-based blocks into the current sampling pass."""
+    lo, hi = band
+    if ev.stage in (0, 1):  # encode
+        return 5 if ev.stage == 0 else 15
+    if ev.stage in (5, 6, 7):  # decode and done can also finish an intermediate pass
+        return round(18 + 67 * hi) if hi < 1 else (86, 95, 99)[ev.stage - 5]
+    if ev.stage == 2:
+        fraction = 0.0
+    elif ev.stage == 3 and ev.steps > 0 and ev.blocks > 0:
+        fraction = (ev.step + ev.block / ev.blocks) / ev.steps
+    elif ev.stage == 4 and ev.steps > 0:
+        fraction = (ev.step + 1) / ev.steps
+    else:
+        return None  # Calibration has a separate step counter.
+    return round(18 + 67 * (lo + (hi - lo) * min(1.0, max(0.0, fraction))))
+
+
 def _run_job(manifest_path: Path) -> None:
     from PIL import Image
 
@@ -196,6 +215,10 @@ def _run_job(manifest_path: Path) -> None:
     lib_path = Path(job["library"]).resolve()
     lib, abi, input_cls, pic_cls, vid_cls = load_h3_library(lib_path)
     progress_file = Path(job["progress_file"]) if job.get("progress_file") else None
+    get_pass = getattr(lib, "tela_get_progress_pass", None)
+    offset = int(job.get("progress_offset", 0))
+    total_segments = int(job.get("progress_segments", len(job["segments"])))
+    last_percent = -1
 
     def write_progress(ev_dict: dict) -> None:
         if not progress_file:
@@ -209,9 +232,16 @@ def _run_job(manifest_path: Path) -> None:
 
     @PROGRESS_CB
     def on_progress(_ctx, ev_ptr):
-        if not ev_ptr:
+        nonlocal last_percent
+        if not ev_ptr or not progress_file:
             return
         ev = ev_ptr.contents
+        if get_pass is not None:
+            percent = _render_percent(ev, progress_band(get_pass, engine))
+            if percent is not None and percent > last_percent:
+                last_percent = percent
+                write_progress({"percent": percent, "segment": current_seg_idx, "segments": total_segments})
+            return
         write_progress({
             "stage": int(ev.stage),
             "step": int(ev.step),
@@ -219,11 +249,11 @@ def _run_job(manifest_path: Path) -> None:
             "block": int(ev.block),
             "blocks": int(ev.blocks),
             "segment": current_seg_idx,
-            "segments": len(job["segments"]),
+            "segments": total_segments,
         })
 
     engine = None
-    current_seg_idx = 1
+    current_seg_idx = offset + 1
     try:
         segments = job["segments"]
         if not segments:
@@ -238,7 +268,8 @@ def _run_job(manifest_path: Path) -> None:
             raise _engine_error(lib, None, "open_ex")
 
         for idx, seg in enumerate(segments):
-            current_seg_idx = idx + 1
+            current_seg_idx = offset + idx + 1
+            last_percent = -1
             if idx > 0:
                 # Both APIs merge options into the previous state. Reapply a
                 # full snapshot so anchors, pins and remake stay segment-local.
@@ -330,6 +361,8 @@ def _run_job(manifest_path: Path) -> None:
             if lib.h3_render(engine, c.byref(inputs), c.byref(out)):
                 raise _engine_error(lib, engine, "render")
             _save_output(lib, engine, out, seg["output_npz"])
+            if get_pass is not None:
+                write_progress({"percent": 100, "segment": current_seg_idx, "segments": total_segments})
             if job.get("clear_vram_between_segments") and idx + 1 < len(segments):
                 if lib.h3_free_vram(engine):
                     raise _engine_error(lib, engine, "free_vram")

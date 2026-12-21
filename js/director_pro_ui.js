@@ -914,7 +914,7 @@ function attachDirectorUI(node) {
         const badge = document.createElement("span");
         badge.className = "tp-badge";
         badge.textContent = `${modeLabel} · ${enabledSegs.length}/${state.segments.length} · ${totalSec.toFixed(1)}s · ${fps}fps`;
-        leftBar.append(element("span", "tp-version", "Pro 0.3.3"), addBtn, delBtn, badge);
+        leftBar.append(element("span", "tp-version", "Pro 0.3.4"), addBtn, delBtn, badge);
 
         const rightBar = document.createElement("div");
         rightBar.className = "tp-toolbar-right";

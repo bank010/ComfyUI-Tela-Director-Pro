@@ -210,4 +210,19 @@ def load_h3_library(lib_path: Path):
     bind("set_progress", None, c.c_void_p, PROGRESS_CB, c.c_void_p)
     bind("free_vram", c.c_int, c.c_void_p)
     bind("get_output_spec", c.c_int, c.c_void_p, c.POINTER(OutputSpec))
+    # v0.5.26 adds a query without changing ABI v5 or the event layout.
+    if prefix == "tela_" and hasattr(lib, "tela_get_progress_pass"):
+        bind("get_progress_pass", c.c_int, c.c_void_p, c.POINTER(c.c_int), c.POINTER(c.c_int),
+             c.POINTER(c.c_double), c.POINTER(c.c_double))
     return lib, abi, input_cls, pic_cls, vid_cls
+
+
+def progress_band(query, engine) -> tuple[float, float]:
+    """Read the current pass inside the render callback, before Tela resets its tracker."""
+    if query is not None and engine:
+        start, end = c.c_double(), c.c_double()
+        # The engine accepts null pointers for unneeded pass index/count.
+        if query(engine, None, None, c.byref(start), c.byref(end)) == 0:
+            if 0 <= start.value < end.value <= 1:
+                return start.value, end.value
+    return 0.0, 1.0

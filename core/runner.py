@@ -64,16 +64,19 @@ def _update_progress(progress_file: Path, last_state: dict) -> None:
         data = json.loads(progress_file.read_text(encoding="utf-8"))
     except Exception:
         return
-    stage = data.get("stage")
-    if stage == 8:  # Calibration uses an independent step count.
-        return
-    step = int(data.get("step") or 0)
-    steps = max(1, int(data.get("steps") or 1))
     seg = int(data.get("segment") or 1)
     segs = max(1, int(data.get("segments") or 1))
+    if "percent" in data:
+        steps, done = 100, int(data["percent"])
+    else:
+        stage = data.get("stage")
+        if stage == 8:  # Calibration uses an independent step count.
+            return
+        step = int(data.get("step") or 0)
+        steps = max(1, int(data.get("steps") or 1))
+        # Decode and done events don't carry the last sampling step.
+        done = steps if stage in (5, 6, 7) else min(step + 1, steps)
     total = steps * segs
-    # Decode and done events don't carry the last sampling step.
-    done = steps if stage in (5, 6, 7) else min(step + 1, steps)
     cur = min(total, (seg - 1) * steps + done)
     if cur == last_state.get("cur") and last_state.get("total") == total:
         return
@@ -366,14 +369,10 @@ def _prepare_features(exe: Path, engine: dict, segments: list[dict]) -> list[str
         mode = validate_spectral(spectral, engine, segments)
         if upscale or any(s.get("swap_enabled") or s.get("canvas") or s.get("facefix") for s in segments):
             raise ValueError("Spectral 不能与人物替换、画布重绘、FaceFix 或潜空间放大同时启用。")
-        if engine["sampler"] not in ("euler", "lcm", "pika_6", "lightx2v_8", "piflow", "res_multistep", "dpmpp_2m"):
-            raise ValueError("当前采样器不支持 Spectral，请改用 euler、lcm、piflow、res_multistep 或 dpmpp_2m。")
         # Spectral changes token layout, so cached rows are no longer valid.
         engine["step_cache"] = "off"
         for seg in segments:
             seg["ref_cache"] = ""
-            if seg.get("knots") and float(seg["knots"].split(",", 1)[0]) < 0.999:
-                raise ValueError("Spectral 需要从纯噪声开始，请使用首项不小于 0.999 的 SIGMAS。")
         notes.append(f"spectral={spectral}，步间缓存与参考缓存关闭")
         required = (0, 5, 24) if mode == "speed" else (0, 5, 23)
     elif cache == "liteca":
@@ -546,6 +545,9 @@ def execute_shots(
             manifest = {
                 "library": str(lib_path),
                 "progress_file": str(progress_file),
+                # Continuity renders launch one worker per shot. Keep the whole timeline's range.
+                "progress_offset": len(images_out),
+                "progress_segments": len(shots),
                 "clear_vram_between_segments": bool(clear_vram_between_segments),
                 "engine": {
                     "checkpoint": str(ckpt_path),

@@ -313,7 +313,7 @@ def _offline_archive(root: Path, variant: str, tag: str | None, fallback: bool) 
 
 def _release_tag(version: str) -> str:
     if not re.fullmatch(r"v?\d+\.\d+\.\d+", version):
-        raise ValueError("Tela 版本应为 latest 或形如 v0.5.24 的版本号")
+        raise ValueError("Tela 版本应为 latest 或形如 v0.5.26 的版本号")
     return version if version.startswith("v") else f"v{version}"
 
 

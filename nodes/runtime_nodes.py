@@ -36,7 +36,7 @@ class TelaProCheckRuntime:
                 }),
                 "version": ("STRING", {
                     "default": "latest",
-                    "tooltip": "要安装的 Tela 版本号：填 latest 安装最新版，也可填 v0.5.24。自动安装开启时，明确指定版本会切换至该版本。",
+                    "tooltip": "要安装的 Tela 版本号：填 latest 安装最新版，也可填 v0.5.26。自动安装开启时，明确指定版本会切换至该版本。",
                 }),
             },
             "optional": {
@@ -179,7 +179,7 @@ class TelaProRuntimeSettings:
                 **upscale_inputs(),
                 "spectral_delta": ("FLOAT", {
                     "default": 0.01, "min": 0.000001, "max": 0.999999, "step": 0.001, "round": 0.000001,
-                    "tooltip": "Spectral 自动模式的噪声阈值。留用 0.01 可沿用 Tela 默认设置。",
+                    "tooltip": "Spectral 自动模式的噪声阈值，默认 0.01。Tela v0.5.26 起上限为 0.25，固定步表不受影响。",
                 }),
                 "spectral_min_scale": ("FLOAT", {
                     "default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
