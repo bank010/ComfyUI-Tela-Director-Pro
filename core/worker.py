@@ -15,6 +15,7 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
+from core.preview import PreviewWriter  # noqa: E402
 from runtime.c_abi import (  # noqa: E402
     LIGHTX2V_8_KNOTS,
     PIKA_KNOTS,
@@ -111,12 +112,15 @@ def _h3_options(cfg: dict, seg: dict) -> list[str]:
 
 
 def _build_options(cfg: dict, seg: dict) -> list[str]:
+    # Only the middle frame reaches ComfyUI. Keep TAE at its lowest temporal
+    # scale rather than decoding an entire 24 fps clip at each sampler step.
+    preview = {"on": "on:fps=6", "linear": "linear"}.get(cfg.get("preview"), "off")
     opts = [
         f"checkpoint={cfg['checkpoint']}",
         f"text-encoder={cfg['text_encoder']}",
         f"tokenizer={cfg['tokenizer']}",
         f"vram-budget={cfg['vram_budget']}",
-        "preview=off",
+        f"preview={preview}",
         "lora=none",
     ]
     if cfg.get("family") == "ideogram4":
@@ -215,6 +219,15 @@ def _run_job(manifest_path: Path) -> None:
     lib_path = Path(job["library"]).resolve()
     lib, abi, input_cls, pic_cls, vid_cls = load_h3_library(lib_path)
     progress_file = Path(job["progress_file"]) if job.get("progress_file") else None
+    # Older libraries do not accept preview=linear. Keep their original
+    # options and progress handling, even for a workflow with preview enabled.
+    preview = None
+    engine_cfg = job.get("engine", {})
+    if (engine_cfg.get("preview") in ("linear", "on") and progress_file
+            and abi == 5 and hasattr(lib, "tela_get_preview_frames")):
+        preview = PreviewWriter(progress_file)
+    else:
+        engine_cfg["preview"] = "off"
     get_pass = getattr(lib, "tela_get_progress_pass", None)
     offset = int(job.get("progress_offset", 0))
     total_segments = int(job.get("progress_segments", len(job["segments"])))
@@ -236,6 +249,8 @@ def _run_job(manifest_path: Path) -> None:
         if not ev_ptr or not progress_file:
             return
         ev = ev_ptr.contents
+        if preview is not None:
+            preview.capture(ev, current_seg_idx)
         if get_pass is not None:
             percent = _render_percent(ev, progress_band(get_pass, engine))
             if percent is not None and percent > last_percent:
@@ -261,7 +276,7 @@ def _run_job(manifest_path: Path) -> None:
         if abi < 5 and any(seg.get("audio_refs") for seg in segments):
             raise ValueError("多路音频参考需要 Tela ABI v5，请先升级运行时。")
 
-        first_opts = [_encode_opt(o) for o in _build_options(job["engine"], segments[0])]
+        first_opts = [_encode_opt(o) for o in _build_options(engine_cfg, segments[0])]
         c_first = (c.c_char_p * len(first_opts))(*first_opts)
         engine = lib.h3_open_ex(c_first, len(first_opts), on_progress, None)
         if not engine:
@@ -273,7 +288,7 @@ def _run_job(manifest_path: Path) -> None:
             if idx > 0:
                 # Both APIs merge options into the previous state. Reapply a
                 # full snapshot so anchors, pins and remake stay segment-local.
-                seg_opts = [b"reset=on", *map(_encode_opt, _build_options(job["engine"], seg))]
+                seg_opts = [b"reset=on", *map(_encode_opt, _build_options(engine_cfg, seg))]
                 c_seg = (c.c_char_p * len(seg_opts))(*seg_opts)
                 if lib.h3_set(engine, c_seg, len(seg_opts)):
                     raise _engine_error(lib, engine, "set")

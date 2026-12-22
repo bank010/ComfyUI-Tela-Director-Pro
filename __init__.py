@@ -18,6 +18,9 @@ from .nodes.ideogram import TelaProIdeogram
 from .nodes.frame_pins import TelaProFramePins
 from .nodes.refmods import TelaProRefMod, register_refmods
 from .nodes.second_pass import TelaProSecondPass
+from .nodes.controlnet import TelaProControlNet
+from .nodes.video_inpaint import TelaProVideoInpaint
+from .nodes.video_options import TelaProExtend, TelaProPreview, TelaProNegativePrompt
 from .nodes.runtime_nodes import TelaProCheckRuntime, TelaProRuntimeSettings, TelaProSwapPins
 
 _log = logging.getLogger("ComfyUI-Tela-Director-Pro")
@@ -38,6 +41,11 @@ except Exception as _exc:
     _log.debug("HTTP routes registration deferred: %s", _exc)
 
 NODE_CLASS_MAPPINGS = {
+    "TelaProExtend": TelaProExtend,
+    "TelaProControlNet": TelaProControlNet,
+    "TelaProVideoInpaint": TelaProVideoInpaint,
+    "TelaProPreview": TelaProPreview,
+    "TelaProNegativePrompt": TelaProNegativePrompt,
     "TelaProCheckRuntime": TelaProCheckRuntime,
     "TelaProRuntimeSettings": TelaProRuntimeSettings,
     "TelaProSwapPins": TelaProSwapPins,
@@ -55,6 +63,11 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "TelaProExtend": "Tela Pro Extend (音画续写)",
+    "TelaProControlNet": "Tela Pro ControlNet (结构控制)",
+    "TelaProVideoInpaint": "Tela Pro Video Inpaint (视频局部重绘)",
+    "TelaProPreview": "Tela Pro Preview (实时预览)",
+    "TelaProNegativePrompt": "Tela Pro Negative Prompt (负面提示词)",
     "TelaProCheckRuntime": "Tela Pro Check Runtime (运行时检查)",
     "TelaProRuntimeSettings": "Tela Pro Runtime Settings (高级设置)",
     "TelaProSwapPins": "Tela Pro Swap Pins (人物替换开关)",

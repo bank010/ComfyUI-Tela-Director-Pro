@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from .upscale import validate_upscale
+from .video_options import VIDEO_OPTIONS
 from ..core.plan import (
     MAX_REF_IMAGES,
     MAX_REF_VIDEOS,
@@ -47,7 +48,7 @@ _COMMON_PARAM_TOOLTIPS = {
     "sampler": "采样器算法：euler=通用首选；lcm=配合Pika等LCM加速LoRA；pika_6=固定6步Pika预设；lightx2v_8=固定8步Turbo预设；res_multistep=高精度多步；piflow=pi-H3专用。dpmpp_2m 可搭配 LiteCa。res_2s、随机采样器不支持 LiteCa。",
     "scheduler": "噪声调度器：default=使用Tela/采样器内置默认日程；选 simple/karras/exponential 等则会按下方 video_shift 生成对应 sigma 序列（使用 pika_6/lightx2v_8 时请保持 default）。",
     "steps": "去噪步数：配合 4 步加速 LoRA 填 4；8 步 LoRA 填 8；不用加速 LoRA 跑底模建议 25~32。",
-    "cfg": "提示词引导强度：使用加速 LoRA 时一般填 1.0；无加速 LoRA 的底模可调到 4.5~5.0。",
+    "cfg": "提示词引导强度：使用加速 LoRA 时一般填 1.0；视频中大于 1 时需接 Tela Pro Negative Prompt。",
     "seed": "随机种子：固定值可复现画面，配合下方生成后控制可设每次随机。",
     "video_shift": "视频流匹配时间偏移（Shift）：Ref2V 推荐 12.0，I2V/T2V 推荐 6.0。值越大高噪阶段停留越久、构图越稳。",
     "audio_shift": "音频流匹配时间偏移（Shift）：默认 3.0，控制生成音频与画面的节拍对齐。",
@@ -136,6 +137,7 @@ class TelaProTextToVideo:
                 "audio_mode": (AUDIO_CHOICES, {"default": "generate", "tooltip": _COMMON_PARAM_TOOLTIPS["audio_mode"]}),
                 "sigmas": ("SIGMAS", {"tooltip": _COMMON_PARAM_TOOLTIPS["sigmas"]}),
                 "runtime_cfg": ("TELA_PRO_RUNTIME_CFG", {"tooltip": _COMMON_PARAM_TOOLTIPS["runtime_cfg"]}),
+                "video_options": VIDEO_OPTIONS,
             },
         }
 
@@ -144,7 +146,7 @@ class TelaProTextToVideo:
         model, clip, video_vae, audio_vae,
         width, height, seconds, frame_rate, sampler, scheduler, steps, cfg, seed, prompt,
         video_shift=6.0, audio_shift=3.0, attention="spark", accel_mode="none",
-        audio_mode="generate", sigmas=None, runtime_cfg=None,
+        audio_mode="generate", sigmas=None, runtime_cfg=None, video_options=None,
     ):
         rt = runtime_cfg or {}
         spark_val, step_cache, thresh, ref_cache = _resolve_accel(attention, accel_mode, rt)
@@ -170,7 +172,7 @@ class TelaProTextToVideo:
             vram_budget=rt.get("vram_budget", "auto"),
             seed=int(seed), audio_mode=audio_mode, ref_cache=ref_cache,
             quant=tuple(rt.get("quant") or ()),
-            **_video_options(rt, [shot]),
+            video_options=video_options, **_video_options(rt, [shot]),
         )
 
 
@@ -212,6 +214,7 @@ class TelaProImageToVideo:
                 "audio_mode": (AUDIO_CHOICES, {"default": "generate", "tooltip": _COMMON_PARAM_TOOLTIPS["audio_mode"]}),
                 "sigmas": ("SIGMAS", {"tooltip": _COMMON_PARAM_TOOLTIPS["sigmas"]}),
                 "runtime_cfg": ("TELA_PRO_RUNTIME_CFG", {"tooltip": _COMMON_PARAM_TOOLTIPS["runtime_cfg"]}),
+                "video_options": VIDEO_OPTIONS,
             },
         }
 
@@ -221,7 +224,7 @@ class TelaProImageToVideo:
         width, height, seconds, frame_rate, sampler, scheduler, steps, cfg, seed, prompt,
         first_frame=None, last_frame=None,
         video_shift=6.0, audio_shift=3.0, attention="spark", accel_mode="none",
-        audio_mode="generate", sigmas=None, runtime_cfg=None,
+        audio_mode="generate", sigmas=None, runtime_cfg=None, video_options=None,
     ):
         rt = runtime_cfg or {}
         spark_val, step_cache, thresh, ref_cache = _resolve_accel(attention, accel_mode, rt)
@@ -248,7 +251,7 @@ class TelaProImageToVideo:
             vram_budget=rt.get("vram_budget", "auto"),
             seed=int(seed), audio_mode=audio_mode, ref_cache=ref_cache,
             quant=tuple(rt.get("quant") or ()),
-            **_video_options(rt, [shot]),
+            video_options=video_options, **_video_options(rt, [shot]),
         )
 
 
@@ -314,6 +317,7 @@ class TelaProReferenceToVideo:
                 "sigmas": ("SIGMAS", {"tooltip": _COMMON_PARAM_TOOLTIPS["sigmas"]}),
                 "runtime_cfg": ("TELA_PRO_RUNTIME_CFG", {"tooltip": _COMMON_PARAM_TOOLTIPS["runtime_cfg"]}),
                 **_additional_refs(4, 3),
+                "video_options": VIDEO_OPTIONS,
             },
         }
 
@@ -327,7 +331,7 @@ class TelaProReferenceToVideo:
         video_shift=12.0, audio_shift=3.0, attention="spark", accel_mode="ref_cache_auto",
         audio_mode="generate", pins_cfg=None, sigmas=None, runtime_cfg=None,
         picture_4=None, picture_5=None, picture_6=None, picture_7=None, picture_8=None, picture_9=None,
-        video_2=None, video_3=None, audio_3=None, refmods=None,
+        video_2=None, video_3=None, audio_3=None, refmods=None, video_options=None,
     ):
         rt = runtime_cfg or {}
         pc = pins_cfg or {}
@@ -366,7 +370,7 @@ class TelaProReferenceToVideo:
             vram_budget=rt.get("vram_budget", "auto"),
             seed=int(seed), audio_mode=audio_mode, ref_cache=ref_cache,
             quant=tuple(rt.get("quant") or ()),
-            **_video_options(rt, [shot]),
+            video_options=video_options, **_video_options(rt, [shot]),
         )
 
 
@@ -517,6 +521,7 @@ class TelaProDirector:
                 "runtime_cfg": ("TELA_PRO_RUNTIME_CFG", {"tooltip": _COMMON_PARAM_TOOLTIPS["runtime_cfg"]}),
                 "refmods": ("TELA_PRO_REFMODS", {"tooltip": "兼容旧工作流已连接的全片 RefMod。"}),
                 "second_pass": ("TELA_PRO_SECOND_PASS", {"tooltip": "可选，接 Tela Pro Second Pass 为每段启用二采。"}),
+                "video_options": VIDEO_OPTIONS,
             },
         }
 
@@ -528,7 +533,7 @@ class TelaProDirector:
         shot_groups=None, pins_cfg=None,
         video_shift=12.0, audio_shift=3.0, attention="spark", accel_mode="ref_cache_auto",
         continuity="上一段尾部引导", continuity_frames=22, clear_vram_between_segments=True,
-        frame_rate=24.0, sigmas=None, runtime_cfg=None, refmods=None, second_pass=None,
+        frame_rate=24.0, sigmas=None, runtime_cfg=None, refmods=None, second_pass=None, video_options=None,
     ):
         rt = runtime_cfg or {}
         pc = pins_cfg or {}
@@ -595,7 +600,7 @@ class TelaProDirector:
                 raise ValueError("二采与人物替换冲突，请关闭人物替换或将二采模式设为 off。")
 
         return execute_shots(
-            shots, layout, second_pass=second_pass,
+            shots, layout, second_pass=second_pass, video_options=video_options,
             model=model, clip=clip, video_vae_obj=video_vae, audio_vae_obj=audio_vae,
             sampler=sampler, scheduler=scheduler, custom_sigmas=sigmas, steps=int(steps), cfg_scale=float(cfg),
             video_shift=float(video_shift),

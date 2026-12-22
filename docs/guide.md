@@ -1,5 +1,17 @@
 # 节点与参数参考
 
+## 视频选项与局部重绘
+
+Pro 0.3.7 搭配 Tela v0.5.26。将所需选项通过 `video_options` 串联，最后接入导演台、T2V、I2V 或 Ref2V。
+
+- **Extend** 接 `source_video` 或 `source_images`（可配 `source_audio`）。不接素材时，在导演台启用衔接并勾选“衔接上一组”。带声锁定至少需要 39 帧，搭配二采请选择 `soft`。
+- **ControlNet** 将 H3 Fun ControlNet-Union 的 pruned 权重放入 `models/model_patches/`，选择对应的 INT8 或 BF16 底模。接 `control_image` 或 `control_video`，关闭二采。
+- **Preview** 选 `linear` 即可预览，无需下载额外模型。
+- **Negative Prompt** 在 CFG 大于 1 时填写负面词，已有的分段负面词优先。
+- **Video Inpaint** 单独连接模型、CLIP、两路 VAE、`images` 和 `mask`。遮罩可用单张或逐帧输入，白色重绘，黑色保留。将源视频的 `fps` 接到 `frame_rate`，原声接到 `audio`。该节点的 `video_options` 仅支持预览和负面词。
+
+使用续写、结构控制或局部重绘时，请关闭 Spectral 和 TaoMate-RefVSR。
+
 ## 参考素材与关键帧
 
 可直接打开 [RefMod 与逐图锁帧示例](../example_workflows/tela_pro_refmod_pins.json)。把 Load Image 换成自己的首帧图，选择 Ref2VA 底模与对应的编码器、VAE。模板使用 73 帧、24 fps 和固定种子。首次可以将 RefMod 保持为 `none`，再选择一个文件对比结果。
@@ -55,12 +67,17 @@ models/vae/flux2-vae.safetensors
 默认使用 12 步 Euler。宽高都为 0 时，文生图输出 1024×1024，编辑时按画布或首张参考图确定尺寸。参考图编辑可用 `snapback=on` 保持背景。局部重绘接入 `canvas_image` 和 `mask`，白色区域重绘。图片 FaceFix 也需同时接入这两项。
 
 
-## 节点总览（共 14 个节点）
+## 节点总览（共 19 个节点）
 
 | 节点名 | 作用说明 |
 |---|---|
 | **`Tela Pro Director (多段导演台)`** | 长视频主控台：切换 `ref2v` / `i2v` / `t2v`，内置可视化时间轴（中英文 `ZH/EN` 切换、小数秒数、自定义帧率、每段声音与 `Pins` 开关），也支持接入 `shot_groups` 积木链 |
 | **`Tela Pro Second Pass (二采)`** | 接入导演台 `second_pass`，选择分段采样、放大后细化或原尺寸二采 |
+| **`Tela Pro Extend (音画续写)`** | 用已有视频或上一段的结尾续写，仅输出新增内容 |
+| **`Tela Pro ControlNet (结构控制)`** | 用预处理好的姿态、深度或边缘图控制画面，支持逐帧输入 |
+| **`Tela Pro Preview (实时预览)`** | 在 ComfyUI 采样过程中预览画面，默认使用 `linear` |
+| **`Tela Pro Negative Prompt (负面提示词)`** | 为未填写负面词的片段提供共用负面提示词 |
+| **`Tela Pro Video Inpaint (视频局部重绘)`** | 接入视频帧和遮罩，重绘白色区域，接入 `audio` 可保留原声 |
 | **`Tela Pro Shot Group (分段积木)`** | 纯连线式多段积木：串联多个片段后接入导演台 `shot_groups`（适合接入上游动态图像/视频节点） |
 | **`Tela Pro Ref2V (参考生视频)`** | 直连最多 9 张图片、3 段视频、3 条声音，支持 `refmods` 和 `pins_cfg` |
 | **`Tela Pro I2V (图生视频/首尾帧)`** | 单段图生视频 / 首尾帧过渡 |

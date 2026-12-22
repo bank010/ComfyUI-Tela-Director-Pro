@@ -126,9 +126,20 @@ def save_png(arr_hwc_u8: np.ndarray, path: Path) -> Path:
 def write_mp4_from_uint8(frames_fhwc: np.ndarray, fps: float, out_path: Path,
                          audio: dict | None = None) -> Path:
     """Write RGB24 [F, H, W, 3] (+ optional ComfyUI AUDIO) to an mp4 using ffmpeg."""
+    return _write_clip(frames_fhwc, fps, out_path, audio, lossless=False)
+
+
+def write_lossless_clip(frames_fhwc: np.ndarray, out_path: Path, audio: dict | None = None) -> Path:
+    """Stage native H3 inputs in Matroska without changing RGB values or adding AAC priming."""
+    return _write_clip(frames_fhwc, 24.0, out_path, audio, lossless=True)
+
+
+def _write_clip(frames_fhwc, fps, out_path, audio, *, lossless):
     ffmpeg = find_ffmpeg()
-    f, h, w, _ = frames_fhwc.shape
-    raw_video = np.ascontiguousarray(frames_fhwc).tobytes()
+    if frames_fhwc.dtype != np.uint8 or frames_fhwc.ndim != 4 or frames_fhwc.shape[3] != 3 or not frames_fhwc.size:
+        raise ValueError("写视频需要非空的 RGB24 画面。")
+    _, h, w, _ = frames_fhwc.shape
+    raw_video = memoryview(np.ascontiguousarray(frames_fhwc)).cast("B")
     cmd = [
         ffmpeg, "-y", "-v", "error",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", f"{fps:g}", "-i", "pipe:0",
@@ -147,8 +158,13 @@ def write_mp4_from_uint8(frames_fhwc: np.ndarray, fps: float, out_path: Path,
                 wf_out.setsampwidth(2)
                 wf_out.setframerate(sr)
                 wf_out.writeframes(pcm.tobytes())
-            cmd.extend(["-i", str(wav_path), "-c:a", "aac", "-b:a", "192k"])
-        cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "14", str(out_path)])
+            cmd.extend(["-i", str(wav_path)])
+            cmd.extend(["-c:a", "pcm_s16le"] if lossless else ["-c:a", "aac", "-b:a", "192k"])
+        if lossless:
+            cmd.extend(["-c:v", "ffv1", "-pix_fmt", "bgr0"])
+        else:
+            cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "14"])
+        cmd.append(str(out_path))
         proc = subprocess.run(cmd, input=raw_video, capture_output=True, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"ffmpeg 写视频失败: {proc.stderr.decode('utf-8', errors='replace')}")

@@ -14,7 +14,9 @@ import tempfile
 import numpy as np
 import torch
 
+from .continuation import trim_extension
 from .plan import MAX_REF_IMAGES, SecondPass, ShotSpec, TimelineLayout, sampling_steps, snap_canvas
+from .preview import read_preview
 from .refmods import prepare_refmods
 from .spectral import spectral_for_version, validate_spectral
 from ..io_lib.comfy_bridge import resolve_from_comfy_objects
@@ -78,7 +80,8 @@ def _update_progress(progress_file: Path, last_state: dict) -> None:
         done = steps if stage in (5, 6, 7) else min(step + 1, steps)
     total = steps * segs
     cur = min(total, (seg - 1) * steps + done)
-    if cur == last_state.get("cur") and last_state.get("total") == total:
+    preview = read_preview(progress_file, last_state)
+    if preview is None and cur == last_state.get("cur") and last_state.get("total") == total:
         return
     last_state["cur"] = cur
     try:
@@ -88,7 +91,10 @@ def _update_progress(progress_file: Path, last_state: dict) -> None:
             pbar = ProgressBar(total)
             last_state["pbar"] = pbar
             last_state["total"] = total
-        pbar.update_absolute(cur, total)
+        if preview is None:
+            pbar.update_absolute(cur, total)
+        else:
+            pbar.update_absolute(cur, total, preview)
     except Exception:
         pass
 
@@ -410,7 +416,11 @@ def _prepare_features(exe: Path, engine: dict, segments: list[dict]) -> list[str
 
 def _run_worker(exe: Path, manifest: dict, manifest_path: Path) -> list[str]:
     notes = _prepare_features(exe, manifest["engine"], manifest["segments"])
-    needs_media = any(s.get(k) for s in manifest["segments"] for k in ("first_frame", "last_frame", "canvas"))
+    needs_media = any(
+        s.get("first_frame") or s.get("last_frame") or s.get("canvas")
+        or any(opt.startswith(("extend=", "control=")) for opt in s.get("extra_options", ()))
+        for s in manifest["segments"]
+    )
     shim = ensure_ffmpeg_shim_dir(manifest_path.parent / "_bin") if needs_media else None
     env = subprocess_env(exe, extra_bin_dirs=(shim,) if shim else ())
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
@@ -482,10 +492,38 @@ def execute_shots(
     quant: tuple[str, ...] = (),
     extra_options: tuple[str, ...] = (),
     second_pass: SecondPass | None = None,
+    video_options: dict | None = None,
+    inpaint: dict | None = None,
     shared_images: tuple = (),
     shared_videos: tuple = (),
     shared_audios: tuple = (),
 ) -> tuple[torch.Tensor, dict, dict, float, int, str]:
+    opts = video_options or {}
+    extension = opts.get("extend")
+    control = opts.get("controlnet")
+    negative = str(opts.get("negative_prompt") or "").strip()
+    if negative:
+        shots = [s if (s.negative_prompt or "").strip() else replace(s, negative_prompt=negative) for s in shots]
+    if cfg_scale > 1 and any(not (s.negative_prompt or "").strip() for s in shots):
+        raise ValueError("CFG 大于 1 时请接入 Tela Pro Negative Prompt 并填写负面提示词。")
+    upscale = any(opt.startswith("latent-upscaler=") for opt in extra_options)
+    if extension or control:
+        if spectral != "off" or inpaint or upscale:
+            raise ValueError("音画续写或 ControlNet 不能同时使用 Spectral、局部重绘或 TaoMate 放大。")
+    if extension:
+        if extension.source is None and (continuity == "off" or not any(s.continuity for s in shots[1:])):
+            raise ValueError("音画续写请接 source_video 或 source_images，或在多段导演台启用衔接并勾选衔接上一组。")
+        if any(s.swap_enabled for s in shots):
+            raise ValueError("音画续写暂不支持人物替换。")
+        if second_pass is not None and extension.mode == "locked":
+            raise ValueError("锁定续写不能同时使用二采，请将音画续写切换到 soft。")
+    if control:
+        if second_pass is not None:
+            raise ValueError("ControlNet 不支持二采，请断开 second_pass。")
+        if any(opt.startswith("dit=") and opt not in ("dit=int8", "dit=bf16") for opt in quant):
+            raise ValueError("ControlNet 需要匹配的 INT8 或 BF16 底模。")
+        step_cache = ref_cache = "off"
+
     exe = find_executable()
     lib_path = find_h3_library(exe)
     rt_root = runtime_root_from_executable(exe)
@@ -523,7 +561,7 @@ def execute_shots(
     try:
         refmods = prepare_refmods(shots, work_dir)
         knots_csv = _compute_scheduler_knots(scheduler, sampler, int(steps), float(video_shift), custom_sigmas=custom_sigmas)
-        sequential_continuity = continuity in ("last_frame", "tail_guide") and len(shots) > 1
+        sequential_continuity = extension is not None or (continuity in ("last_frame", "tail_guide") and len(shots) > 1)
         images_out: list[torch.Tensor] = []
         audios_out: list[dict | None] = []
         latents_out: list[torch.Tensor] = []
@@ -533,6 +571,11 @@ def execute_shots(
             f"canvas={layout.width}x{layout.height} fps={layout.frame_rate:g} continuity={continuity}",
             f"runtime={exe}",
         ]
+        write_control = control.prepare_writer(work_dir, shots) if control else None
+        if control:
+            report_lines.append(f"ControlNet · {control.path.name} · 强度 {control.strength:g} · 步间缓存与参考缓存关闭")
+        if opts.get("preview") in ("on", "linear"):
+            report_lines.append(f"实时预览 · {opts['preview']}")
         first_layout = layout
         if second_pass is not None:
             total = sampling_steps(sampler, steps, knots_csv)
@@ -547,8 +590,10 @@ def execute_shots(
             progress_file = work_dir / f"progress_{batch_tag}.json"
             manifest_path = work_dir / f"manifest_{batch_tag}.json"
             for seg in seg_payloads:
+                if inpaint:
+                    seg.update(inpaint)
                 if extra_options:
-                    seg["extra_options"] = list(extra_options)
+                    seg.setdefault("extra_options", []).extend(extra_options)
                 if seg["index"] in refmods:
                     seg["refmods"] = refmods[seg["index"]]
                     report_lines.append(f"段 {seg['index']:02d} · RefMod × {len(seg['refmods'])}")
@@ -578,6 +623,8 @@ def execute_shots(
                 },
                 "segments": seg_payloads,
             }
+            if opts.get("preview") in ("on", "linear"):
+                manifest["engine"]["preview"] = opts["preview"]
             if second_pass is not None:
                 manifest["engine"]["second_pass"] = second_pass.mode
             for note in _run_worker(exe, manifest, manifest_path):
@@ -624,6 +671,8 @@ def execute_shots(
                     audio_mode=audio_mode,
                     seed=seed, sampler=sampler, steps=steps, cfg_scale=cfg_scale, ref_cache=ref_cache, knots=knots_csv,
                 )
+                if write_control:
+                    p["extra_options"] = list(write_control(s, 0))
                 payloads.append(p)
                 running_cursor += int(p["frames"])
             # If user set multiple segments referencing the SAME video file with source_offset=0 (or default cumulative cursor),
@@ -648,7 +697,7 @@ def execute_shots(
                 ext_imgs = tuple(shared_images)
                 ext_vids = tuple(shared_videos)
                 ext_first = None
-                if shot.continuity and previous_frames is not None:
+                if extension is None and shot.continuity and previous_frames is not None:
                     if shot.task_type == "i2v":
                         if shot.first_frame_tensor is None and not shot.first_frame_file:
                             ext_first = previous_frames[-1:].contiguous()
@@ -673,7 +722,18 @@ def execute_shots(
                     audio_mode=audio_mode,
                     seed=seed, sampler=sampler, steps=steps, cfg_scale=cfg_scale, ref_cache=ref_cache, knots=knots_csv,
                 )
+                carry = 0
+                if extension and (
+                    (previous_frames is None and extension.source is not None)
+                    or (previous_frames is not None and continuity != "off" and shot.continuity)
+                ):
+                    carry, note = extension.prepare(payload, work_dir, previous_frames, audios_out[-1] if audios_out else None)
+                    report_lines.append(note)
+                if write_control:
+                    payload.setdefault("extra_options", []).extend(write_control(shot, carry))
                 res = run_worker_batch([payload], f"seg_{shot.index:03d}")[0]
+                if carry:
+                    trim_extension(res, carry, shot.frames)
                 actual_f = int(res["frames"].shape[0])
                 previous_frames = res["frames"]
                 images_out.append(res["frames"])
