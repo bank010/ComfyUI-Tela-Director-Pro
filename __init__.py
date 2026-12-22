@@ -17,6 +17,7 @@ from .nodes.director_nodes import (
 from .nodes.ideogram import TelaProIdeogram
 from .nodes.frame_pins import TelaProFramePins
 from .nodes.refmods import TelaProRefMod, register_refmods
+from .nodes.second_pass import TelaProSecondPass
 from .nodes.runtime_nodes import TelaProCheckRuntime, TelaProRuntimeSettings, TelaProSwapPins
 
 _log = logging.getLogger("ComfyUI-Tela-Director-Pro")
@@ -47,6 +48,7 @@ NODE_CLASS_MAPPINGS = {
     "TelaProReferenceToVideo": TelaProReferenceToVideo,
     "TelaProShotGroup": TelaProShotGroup,
     "TelaProDirector": TelaProDirector,
+    "TelaProSecondPass": TelaProSecondPass,
     "TelaProFaceFix": TelaProFaceFix,
     "TelaProImage": TelaProImage,
     "TelaProIdeogram": TelaProIdeogram,
@@ -63,6 +65,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "TelaProReferenceToVideo": "Tela Pro Ref2V (参考生视频)",
     "TelaProShotGroup": "Tela Pro Shot Group (分段积木)",
     "TelaProDirector": "Tela Pro Director (多段导演台)",
+    "TelaProSecondPass": "Tela Pro Second Pass (二采)",
     "TelaProFaceFix": "Tela Pro FaceFix (视频人脸修复)",
     "TelaProIdeogram": "Tela Pro Ideogram 4.6 (文生图/编辑)",
     "TelaProImage": "Tela Pro Image (关键帧/三视图生成)",

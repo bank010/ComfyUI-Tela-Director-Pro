@@ -55,11 +55,12 @@ models/vae/flux2-vae.safetensors
 默认使用 12 步 Euler。宽高都为 0 时，文生图输出 1024×1024，编辑时按画布或首张参考图确定尺寸。参考图编辑可用 `snapback=on` 保持背景。局部重绘接入 `canvas_image` 和 `mask`，白色区域重绘。图片 FaceFix 也需同时接入这两项。
 
 
-## 节点总览（共 13 个节点）
+## 节点总览（共 14 个节点）
 
 | 节点名 | 作用说明 |
 |---|---|
 | **`Tela Pro Director (多段导演台)`** | 长视频主控台：切换 `ref2v` / `i2v` / `t2v`，内置可视化时间轴（中英文 `ZH/EN` 切换、小数秒数、自定义帧率、每段声音与 `Pins` 开关），也支持接入 `shot_groups` 积木链 |
+| **`Tela Pro Second Pass (二采)`** | 接入导演台 `second_pass`，选择分段采样、放大后细化或原尺寸二采 |
 | **`Tela Pro Shot Group (分段积木)`** | 纯连线式多段积木：串联多个片段后接入导演台 `shot_groups`（适合接入上游动态图像/视频节点） |
 | **`Tela Pro Ref2V (参考生视频)`** | 直连最多 9 张图片、3 段视频、3 条声音，支持 `refmods` 和 `pins_cfg` |
 | **`Tela Pro I2V (图生视频/首尾帧)`** | 单段图生视频 / 首尾帧过渡 |

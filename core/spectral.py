@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from .plan import sampling_steps
+
 # Tela uses std::from_chars, which rejects e.g. underscores and leading '+'.
 _NUMBER = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
@@ -60,15 +62,6 @@ def _schedule_stages(schedule: str) -> dict:
     return stages
 
 
-def _step_count(engine: dict, segment: dict) -> int:
-    # Explicit SIGMAS override the fixed sampler presets. Zero means model default.
-    knots = segment.get("knots") or engine.get("knots")
-    if knots:
-        return knots.count(",")
-    sampler = segment.get("sampler") or engine.get("sampler")
-    return {"pika_6": 6, "lightx2v_8": 8}.get(sampler, segment.get("steps") or engine.get("steps", 0))
-
-
 def _validate_knots(knots: str) -> None:
     # These are the explicit knots passed to H3, including ComfyUI scheduler output.
     fields = [item.strip() for item in knots.split(",")]
@@ -107,7 +100,7 @@ def validate_spectral(spectral: str, engine: dict | None = None, segments: list[
             raise ValueError("Spectral 与动态锁帧冲突，请将 keyframe_until 设为 0 或关闭 Spectral。")
         if not stages:
             continue
-        steps = _step_count(engine, seg)
+        steps = sampling_steps(sampler, seg.get("steps") or engine.get("steps", 0), knots)
         if steps and max(stages) >= steps:
             raise ValueError(f"Spectral 步号 {max(stages)} 超出范围，本段可选 0 至 {steps - 1}。")
         if seg.get("height") and seg.get("width"):

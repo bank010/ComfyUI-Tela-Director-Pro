@@ -516,6 +516,7 @@ class TelaProDirector:
                 "sigmas": ("SIGMAS", {"tooltip": _COMMON_PARAM_TOOLTIPS["sigmas"]}),
                 "runtime_cfg": ("TELA_PRO_RUNTIME_CFG", {"tooltip": _COMMON_PARAM_TOOLTIPS["runtime_cfg"]}),
                 "refmods": ("TELA_PRO_REFMODS", {"tooltip": "兼容旧工作流已连接的全片 RefMod。"}),
+                "second_pass": ("TELA_PRO_SECOND_PASS", {"tooltip": "可选，接 Tela Pro Second Pass 为每段启用二采。"}),
             },
         }
 
@@ -527,7 +528,7 @@ class TelaProDirector:
         shot_groups=None, pins_cfg=None,
         video_shift=12.0, audio_shift=3.0, attention="spark", accel_mode="ref_cache_auto",
         continuity="上一段尾部引导", continuity_frames=22, clear_vram_between_segments=True,
-        frame_rate=24.0, sigmas=None, runtime_cfg=None, refmods=None,
+        frame_rate=24.0, sigmas=None, runtime_cfg=None, refmods=None, second_pass=None,
     ):
         rt = runtime_cfg or {}
         pc = pins_cfg or {}
@@ -585,8 +586,16 @@ class TelaProDirector:
         if refmods:
             shots = [replace(s, refmods=(*refmods, *s.refmods)) for s in shots]
 
+        if second_pass is not None:
+            if rt.get("upscale"):
+                raise ValueError("二采不能叠加 TaoMate-RefVSR，请将 Runtime Settings 的两个 RefVSR 模型设为 none。")
+            if rt.get("spectral", "off") != "off":
+                raise ValueError("二采不能叠加 Spectral，请将 Runtime Settings 的 spectral 设为 off。")
+            if any(shot.swap_enabled for shot in shots):
+                raise ValueError("二采与人物替换冲突，请关闭人物替换或将二采模式设为 off。")
+
         return execute_shots(
-            shots, layout,
+            shots, layout, second_pass=second_pass,
             model=model, clip=clip, video_vae_obj=video_vae, audio_vae_obj=audio_vae,
             sampler=sampler, scheduler=scheduler, custom_sigmas=sigmas, steps=int(steps), cfg_scale=float(cfg),
             video_shift=float(video_shift),

@@ -1,6 +1,6 @@
 # ComfyUI-Tela-Director-Pro
 
-**Pro 0.3.5** 对接 [Tela v0.5.26](https://github.com/sfumato-ai/tela/releases/tag/v0.5.26)。支持 MiniMax-H3 视频和图像、Viggle Remake 人物替换、Ideogram 4.6 图像生成与编辑。无需安装其他 Tela 插件。
+**Pro 0.3.6** 对接 [Tela v0.5.26](https://github.com/sfumato-ai/tela/releases/tag/v0.5.26)。支持 MiniMax-H3 视频和图像、Viggle Remake 人物替换、Ideogram 4.6 图像生成与编辑。无需安装其他 Tela 插件。
 
 ## 已有用户如何升级
 
@@ -10,13 +10,20 @@
 
 插件识别 Linux 的 `libtela.so` 和 Windows 的 `tela.dll`，也支持旧版 `libh3.so`、`h3.dll` 和 ABI v4/v5。旧工作流可沿用原配置。多路独立参考音频需要 ABI v5。旧运行时即使 ABI 相同，也不一定支持新功能。
 
-## 0.3.5 多段导演台
+## 0.3.6 多段导演台
 
-打开 **Tela Pro Director (多段导演台)**，选择 `ref2v`。左上角显示插件版本 **Pro 0.3.5**，右下角显示当前引擎版本（如 **Tela v0.5.26**），悬停可查看 ABI。如果显示旧界面，请在重启 ComfyUI 后强制刷新页面。要直接使用时间轴，请断开 `shot_groups`，已连接的分段积木仍然优先。
+打开 **Tela Pro Director (多段导演台)**，选择 `ref2v`。左上角显示插件版本 **Pro 0.3.6**，右下角显示当前引擎版本（如 **Tela v0.5.26**），悬停可查看 ABI。如果显示旧界面，请在重启 ComfyUI 后强制刷新页面。要直接使用时间轴，请断开 `shot_groups`，已连接的分段积木仍然优先。
 
 - **旧工作流** 兼容以对象保存的图片、视频和音频。重新载入时按上传路径显示素材，保留各组的提示词、时长和图片顺序。
 - **普通参考图** 直接上传图片，填写提示词和时长即可。参考生视频会忽略旧版时间轴内的逐图锁帧和 RefMod 设置。原先已接线的外部节点仍然有效。
 - 第二组起可单独勾选**衔接上一组**。导演台的全局衔接方式需选择“上一段末帧”或“上一段尾部引导”。取消勾选后可独立生成该组。
+
+### 可选二采
+
+[二采示例工作流](example_workflows/tela_pro_second_pass.json) 已接好两段，可在各组上传参考图。自行接线时，将 **Tela Pro Second Pass (二采)** 接到导演台的 `second_pass`，导演台宽高填成片尺寸。断开或选择 `off` 即关闭。使用二采时请关闭 Spectral、TaoMate-RefVSR 和人物替换。
+
+- `split` 从总步数分配二采步数。例如导演台 Euler、12 步，二采节点选 `models/latent_upscale_models/` 下的 H3 放大模型，`lowres_scale=0.60`、`second_steps=6`，每段先以约 60% 边长采样 6 步，放大后再采样 6 步。预设或外接 SIGMAS 以实际步数为准。
+- `refine` 在一采完成后放大，`same_size` 保持原尺寸且无需放大模型。两者都按 `denoise` 重新加噪，再额外采样 `second_steps` 步，需 Tela v0.5.26 或更新版本。
 
 ## 参考素材与关键帧
 
@@ -96,11 +103,12 @@ H3 节点直接连接 ComfyUI 的 `UNETLoader`、`LoraLoaderModelOnly`、`CLIPLo
 
 ---
 
-## 二、节点总览（共 13 个节点）
+## 二、节点总览（共 14 个节点）
 
 | 节点名 | 作用说明 |
 |---|---|
 | **`Tela Pro Director (多段导演台)`** | 长视频主控台：切换 `ref2v` / `i2v` / `t2v`，内置可视化时间轴（中英文 `ZH/EN` 切换、小数秒数、自定义帧率、每段声音与 `Pins` 开关），也支持接入 `shot_groups` 积木链 |
+| **`Tela Pro Second Pass (二采)`** | 接入导演台 `second_pass`，选择分段采样、放大后细化或原尺寸二采 |
 | **`Tela Pro Shot Group (分段积木)`** | 纯连线式多段积木：串联多个片段后接入导演台 `shot_groups`（适合接入上游动态图像/视频节点） |
 | **`Tela Pro Ref2V (参考生视频)`** | 直连最多 9 张图片、3 段视频、3 条声音，支持 `refmods` 和 `pins_cfg` |
 | **`Tela Pro I2V (图生视频/首尾帧)`** | 单段图生视频 / 首尾帧过渡 |

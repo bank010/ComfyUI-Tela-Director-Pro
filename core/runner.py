@@ -14,7 +14,7 @@ import tempfile
 import numpy as np
 import torch
 
-from .plan import MAX_REF_IMAGES, ShotSpec, TimelineLayout, snap_canvas
+from .plan import MAX_REF_IMAGES, SecondPass, ShotSpec, TimelineLayout, sampling_steps, snap_canvas
 from .refmods import prepare_refmods
 from .spectral import spectral_for_version, validate_spectral
 from ..io_lib.comfy_bridge import resolve_from_comfy_objects
@@ -378,7 +378,10 @@ def _prepare_features(exe: Path, engine: dict, segments: list[dict]) -> list[str
     elif cache == "liteca":
         required = (0, 5, 24)
         notes.append("LiteCa 已请求，少于 10 步、随机或多阶段采样、动态锁帧和局部遮罩会自动跳过")
-    if upscale:
+    if engine.get("second_pass"):
+        # Same-size refine and adjustable refine steps require the newer option syntax.
+        required = (0, 5, 24) if engine["second_pass"] == "split" else (0, 5, 26)
+    elif upscale:
         required = (0, 5, 24)
         notes.append("TaoMate-RefVSR 2×")
         if any(len(s.get("guides", ())) == 1 for s in segments):
@@ -478,6 +481,7 @@ def execute_shots(
     ref_cache: str = "off",
     quant: tuple[str, ...] = (),
     extra_options: tuple[str, ...] = (),
+    second_pass: SecondPass | None = None,
     shared_images: tuple = (),
     shared_videos: tuple = (),
     shared_audios: tuple = (),
@@ -529,6 +533,12 @@ def execute_shots(
             f"canvas={layout.width}x{layout.height} fps={layout.frame_rate:g} continuity={continuity}",
             f"runtime={exe}",
         ]
+        first_layout = layout
+        if second_pass is not None:
+            total = sampling_steps(sampler, steps, knots_csv)
+            first_layout, option, note = second_pass.plan(layout, total)
+            extra_options = (*extra_options, option)
+            report_lines.append(note)
 
         previous_frames: torch.Tensor | None = None
         cursor = 0
@@ -568,6 +578,8 @@ def execute_shots(
                 },
                 "segments": seg_payloads,
             }
+            if second_pass is not None:
+                manifest["engine"]["second_pass"] = second_pass.mode
             for note in _run_worker(exe, manifest, manifest_path):
                 if note not in report_lines:
                     report_lines.append(note)
@@ -582,6 +594,11 @@ def execute_shots(
                     sample_ms = float(npz["sample_ms"])
                     decode_ms = float(npz["decode_ms"])
                     peak_mb = int(npz["peak_bytes"]) // (1024 * 1024)
+                if second_pass is not None and f_arr.shape[1:3] != (layout.height, layout.width):
+                    raise RuntimeError(
+                        f"第 {seg['index']} 段二采返回 {f_arr.shape[2]}×{f_arr.shape[1]}，"
+                        f"预期 {layout.width}×{layout.height}。请检查 Tela 版本及放大模型。"
+                    )
                 results.append({
                     "frames": torch.from_numpy(f_arr).float().div_(255.0).contiguous(),
                     "audio": (
@@ -600,7 +617,7 @@ def execute_shots(
             running_cursor = 0
             for s in shots:
                 p = _materialize_shot_media(
-                    s, layout, work_dir,
+                    s, first_layout, work_dir,
                     extra_ref_images=shared_images,
                     extra_ref_videos=shared_videos,
                     extra_ref_audios=shared_audios,
@@ -648,7 +665,7 @@ def execute_shots(
                             tail_n = min(continuity_frames, previous_frames.shape[0])
                             ext_vids = (previous_frames[-tail_n:].contiguous(),)
                 payload = _materialize_shot_media(
-                    shot, layout, work_dir,
+                    shot, first_layout, work_dir,
                     extra_first_frame=ext_first,
                     extra_ref_images=ext_imgs,
                     extra_ref_videos=ext_vids,

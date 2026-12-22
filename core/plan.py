@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import math
+from pathlib import Path
 
 from .refmods import RefMod
 
@@ -85,6 +86,49 @@ class ShotSpec:
         if pins and image_count > 1 and "," not in pins and " " not in pins:
             pins = ",".join(["none"] * (image_count - 1) + [pins])
         return pins
+
+
+def sampling_steps(sampler: str, steps: int, knots: str | None) -> int:
+    """Match the worker's priority: explicit SIGMAS, fixed presets, then the steps widget."""
+    if knots:
+        return knots.count(",")
+    return {"pika_6": 6, "lightx2v_8": 8}.get(sampler, steps)
+
+
+@dataclass(frozen=True)
+class SecondPass:
+    mode: str
+    upscaler: Path | None
+    lowres_scale: float
+    second_steps: int
+    denoise: float
+
+    def plan(self, target: TimelineLayout, steps: int) -> tuple[TimelineLayout, str, str]:
+        """Tela receives the first pass size. The Director always describes the final video."""
+        first = target
+        size = ""
+        if self.mode != "same_size":
+            w = max(64, snap_canvas(round(target.width * self.lowres_scale)))
+            h = max(64, snap_canvas(round(target.height * self.lowres_scale)))
+            if (w, h) == (target.width, target.height):
+                raise ValueError("二采的起始尺寸与输出相同，请降低 lowres_scale 或使用 same_size。")
+            first = replace(target, width=w, height=h)
+            size = f":size={target.width}x{target.height}"
+
+        if self.mode == "split":
+            if self.second_steps >= steps:
+                raise ValueError(f"分段二采的 second_steps 必须小于实际总步数 {steps}，请检查采样预设或 SIGMAS。")
+            schedule = f"{steps - self.second_steps}+{self.second_steps}"
+            detail = f"{schedule} 步"
+        else:
+            schedule = f"denoise={self.denoise:g}:steps={self.second_steps}"
+            detail = f"{steps}+{self.second_steps} 步，denoise={self.denoise:g}"
+
+        option = f"latent-upscaler={self.upscaler or 'none'}:{schedule}{size}"
+        note = (f"二采 {self.mode} · {first.width}×{first.height} → {target.width}×{target.height} · {detail}")
+        if self.upscaler:
+            note += f" · {self.upscaler.name}"
+        return first, option, note
 
 
 def snap_canvas(value: int, multiple: int = 32) -> int:
