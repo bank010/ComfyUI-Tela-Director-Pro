@@ -23,6 +23,19 @@ else:
 
 
 class TestTimelineOptions(unittest.TestCase):
+    def test_director_template_has_a_runnable_timeline_without_uploads(self):
+        path = Path(__file__).resolve().parents[1] / "example_workflows" / "tela_pro_director.json"
+        graph = json.loads(path.read_text(encoding="utf-8"))
+        node = next(n for n in graph["nodes"] if n["type"] == "TelaProDirector")
+        values = node["widgets_values"]
+        shots, layout = parse_timeline_data(values[9], task_type=values[0], width=values[1],
+                                            height=values[2], frame_rate=values[17])
+        self.assertEqual([shot.frames for shot in shots], [39, 56])
+        self.assertEqual(layout.frame_rate, 24)
+        for shot in shots:
+            self.assertTrue(shot.prompt.strip())
+            self.assertFalse(shot.image_files or shot.video_files or shot.audio_files)
+
     def setUp(self):
         self.common = dict(commonEnabled=True, refs=["common.png"])
         self.seg = dict(prompt="one", frames=39, refs=["images/b.png", "common.png"],

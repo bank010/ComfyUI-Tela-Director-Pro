@@ -17,6 +17,7 @@
 - **旧工作流** 兼容以对象保存的图片、视频和音频。重新载入时按上传路径显示素材，保留各组的提示词、时长和图片顺序。
 - **普通参考图** 直接上传图片，填写提示词和时长即可。参考生视频会忽略旧版时间轴内的逐图锁帧和 RefMod 设置。原先已接线的外部节点仍然有效。
 - 第二组起可单独勾选**衔接上一组**。导演台的全局衔接方式需选择“上一段末帧”或“上一段尾部引导”。取消勾选后可独立生成该组。
+- **视频导出** 导演台按顺序合并所有启用的素材组。接上 `CreateVideo → SaveVideo` 后，每次生成保存一个完整视频。
 - **[可选视频节点](docs/guide.md#视频选项与局部重绘)** 音画续写、ControlNet、实时预览和负面提示词可按需串联，接到导演台的 `video_options`。局部重绘单独接在 `images` 输出端。
 
 ### 可选二采
@@ -216,13 +217,13 @@ python -m pip install -r ComfyUI-Tela-Director-Pro/requirements.txt
 重启 ComfyUI 后，按以下顺序操作。
 
 1. 添加 **Tela Pro Check Runtime**，保持 `auto_install=true` 并运行一次。缺少运行时时会自动安装。
-2. 加载目录 [example_workflows/](example_workflows/) 内的工作流模板即可开始测试：
+2. 在 ComfyUI 的模板库中选择 **ComfyUI-Tela-Director-Pro**，或直接将 [example_workflows/](example_workflows/) 下的 JSON 文件拖到画布。运行前请选择本机已有的模型，并将示例里的图片、视频和音频换成自己的素材。
    - [tela_pro_t2v_liteca.json](example_workflows/tela_pro_t2v_liteca.json) 预设 25 步 Euler 与 LiteCa
    - [tela_pro_ideogram.json](example_workflows/tela_pro_ideogram.json) 示范文生图与参考图编辑
    - [tela_pro_refmod_pins.json](example_workflows/tela_pro_refmod_pins.json) 示范 RefMod、逐图锁帧和 Spectral 固定步表
    - [tela_pro_r2v.json](example_workflows/tela_pro_r2v.json)：单段参考生视频工作流
    - [tela_pro_viggle_remake_swap.json](example_workflows/tela_pro_viggle_remake_swap.json)：Viggle Remake + Swap Pins 官方人物替换工作流
-   - [tela_pro_director.json](example_workflows/tela_pro_director.json)：多段长视频导演台工作流
+   - [tela_pro_director.json](example_workflows/tela_pro_director.json) 两段导演台示例，使用 Ref2VA 和 Pika 6 步，无需上传素材
 
 ---
 

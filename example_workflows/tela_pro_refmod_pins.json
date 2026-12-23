@@ -16,6 +16,8 @@
       ],
       "order": 0,
       "mode": 0,
+      "flags": {},
+      "properties": {},
       "outputs": [
         {
           "name": "MODEL",
@@ -43,6 +45,8 @@
       ],
       "order": 1,
       "mode": 0,
+      "flags": {},
+      "properties": {},
       "outputs": [
         {
           "name": "CLIP",
@@ -71,6 +75,8 @@
       ],
       "order": 2,
       "mode": 0,
+      "flags": {},
+      "properties": {},
       "outputs": [
         {
           "name": "VAE",
@@ -97,6 +103,8 @@
       ],
       "order": 3,
       "mode": 0,
+      "flags": {},
+      "properties": {},
       "outputs": [
         {
           "name": "VAE",
@@ -123,6 +131,8 @@
       ],
       "order": 4,
       "mode": 0,
+      "flags": {},
+      "properties": {},
       "outputs": [
         {
           "name": "runtime_cfg",
@@ -167,6 +177,8 @@
       ],
       "order": 8,
       "mode": 0,
+      "flags": {},
+      "properties": {},
       "inputs": [
         {
           "name": "model",
@@ -359,6 +371,8 @@
       ],
       "order": 9,
       "mode": 0,
+      "flags": {},
+      "properties": {},
       "inputs": [
         {
           "name": "images",
@@ -389,8 +403,7 @@
         }
       ],
       "widgets_values": [
-        24,
-        8
+        24
       ]
     },
     {
@@ -406,6 +419,8 @@
       ],
       "order": 10,
       "mode": 0,
+      "flags": {},
+      "properties": {},
       "inputs": [
         {
           "name": "video",
@@ -433,6 +448,8 @@
       ],
       "order": 11,
       "mode": 0,
+      "flags": {},
+      "properties": {},
       "widgets_values": [
         "① 选择本地 Ref2VA 底模和配套权重。在 Load Image 中打开自己的首帧图，按素材修改提示词。\n\n② 把预编码的 .safetensors 放入 models/refmods/，在 RefMod 节点选文件。保留 none 时只使用首帧。\n\n③ Frame Pins 将第 1 张图锁在第 0 帧。改成 -1 即可只做参考。要控制尾帧，可将另一张图接入 picture_2，并在 Frame Pins 中将 picture_2 设为 72。\n\n④ Spectral 前两步按 0.65 倍边长采样，第 2 步恢复原尺寸。固定 seed 便于比较。"
       ]
@@ -450,6 +467,8 @@
       ],
       "order": 5,
       "mode": 0,
+      "flags": {},
+      "properties": {},
       "outputs": [
         {
           "name": "IMAGE",
@@ -482,6 +501,8 @@
       ],
       "order": 6,
       "mode": 0,
+      "flags": {},
+      "properties": {},
       "outputs": [
         {
           "name": "pins_cfg",
@@ -518,6 +539,8 @@
       ],
       "order": 7,
       "mode": 0,
+      "flags": {},
+      "properties": {},
       "inputs": [
         {
           "name": "previous",

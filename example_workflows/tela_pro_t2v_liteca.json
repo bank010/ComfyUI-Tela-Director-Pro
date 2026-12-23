@@ -3,31 +3,37 @@
   "nodes": [
     {
       "id": 1, "type": "UNETLoader", "pos": [30, 70], "size": [375, 86], "order": 0, "mode": 0,
+      "flags": {}, "properties": {},
       "outputs": [{"name": "MODEL", "type": "MODEL", "links": [1]}],
       "widgets_values": ["minimax_h3_fl2va_pruned_int8_convrot.safetensors", "default"]
     },
     {
       "id": 2, "type": "CLIPLoader", "pos": [30, 225], "size": [375, 112], "order": 1, "mode": 0,
+      "flags": {}, "properties": {},
       "outputs": [{"name": "CLIP", "type": "CLIP", "links": [2]}],
       "widgets_values": ["qwen3vl_32b_minimax_h3_int8_convrot.safetensors", "minimax", "default"]
     },
     {
       "id": 3, "type": "VAELoader", "pos": [30, 405], "size": [375, 65], "order": 2, "mode": 0,
+      "flags": {}, "properties": {},
       "outputs": [{"name": "VAE", "type": "VAE", "links": [3]}],
       "widgets_values": ["minimax_h3_video_vae_int8_convrot.safetensors"]
     },
     {
       "id": 4, "type": "VAELoader", "pos": [30, 535], "size": [375, 65], "order": 3, "mode": 0,
+      "flags": {}, "properties": {},
       "outputs": [{"name": "VAE", "type": "VAE", "links": [4]}],
       "widgets_values": ["minimax_h3_audio_vae_fp32.safetensors"]
     },
     {
       "id": 5, "type": "TelaProRuntimeSettings", "pos": [30, 670], "size": [375, 470], "order": 4, "mode": 0,
+      "flags": {}, "properties": {},
       "outputs": [{"name": "runtime_cfg", "type": "TELA_PRO_RUNTIME_CFG", "links": [5]}],
       "widgets_values": ["spark", "liteca", 0.25, "off", "auto", "", "auto", "auto", "auto", "auto", "auto", "off", "none", "none", 2, 0.5]
     },
     {
       "id": 6, "type": "TelaProTextToVideo", "pos": [500, 70], "size": [455, 650], "order": 5, "mode": 0,
+      "flags": {}, "properties": {},
       "inputs": [
         {"name": "model", "type": "MODEL", "link": 1},
         {"name": "clip", "type": "CLIP", "link": 2},
@@ -52,22 +58,25 @@
     },
     {
       "id": 7, "type": "CreateVideo", "pos": [1050, 70], "size": [250, 145], "order": 6, "mode": 0,
+      "flags": {}, "properties": {},
       "inputs": [
         {"name": "images", "type": "IMAGE", "link": 6},
         {"name": "fps", "type": "FLOAT", "link": 8, "widget": {"name": "fps"}},
         {"name": "audio", "type": "AUDIO", "link": 7}
       ],
       "outputs": [{"name": "VIDEO", "type": "VIDEO", "links": [9]}],
-      "widgets_values": [24, 8]
+      "widgets_values": [24]
     },
     {
       "id": 8, "type": "SaveVideo", "pos": [1390, 70], "size": [345, 420], "order": 7, "mode": 0,
+      "flags": {}, "properties": {},
       "inputs": [{"name": "video", "type": "VIDEO", "link": 9}],
       "widgets_values": ["tela_pro/liteca", "auto", "auto"]
     },
     {
       "id": 9, "type": "Note", "title": "Tela v0.5.24 · 25 步文生视频", "pos": [500, 810], "size": [455, 230],
       "order": 8, "mode": 0,
+      "flags": {}, "properties": {},
       "widgets_values": [
         "先在 Check Runtime 中确认 Tela 版本，再选择本地的 FL2VA 底模和配套权重。这个例子不需要加速 LoRA。\n\n高级设置已接管缓存。默认使用 LiteCa，建议搭配 10 步以上的 Euler。要测试 Spectral，请将 step_cache 改为 off，再把 spectral 改为 on 或 speed。\n\n保持 seed 固定，方便比较相同镜头。"
       ]

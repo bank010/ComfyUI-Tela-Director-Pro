@@ -1399,18 +1399,10 @@
         }
       ],
       "widgets_values": [
-        30,
-        "auto",
-        "sRGB",
-        "auto",
-        "none"
+        30
       ],
       "widgets_values_named": {
-        "fps": 30,
-        "bit_depth": "auto",
-        "color_space": "sRGB",
-        "chroma_subsampling": "auto",
-        "codec": "none"
+        "fps": 30
       }
     },
     {
@@ -1912,18 +1904,10 @@
         }
       ],
       "widgets_values": [
-        30,
-        "auto",
-        "sRGB",
-        "auto",
-        "none"
+        30
       ],
       "widgets_values_named": {
-        "fps": 30,
-        "bit_depth": "auto",
-        "color_space": "sRGB",
-        "chroma_subsampling": "auto",
-        "codec": "none"
+        "fps": 30
       }
     },
     {
