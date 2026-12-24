@@ -13,7 +13,7 @@ function normalizeMode(raw, fallback) {
     return fallback;
 }
 
-function segmentMode(seg, fallback = "inherit") {
+function segmentMode(seg, fallback = "ref2v") {
     return normalizeMode(seg.taskType || seg.task_type || seg.type || seg.taskKey, fallback);
 }
 
@@ -33,8 +33,7 @@ const I18N = {
         delSeg: "删除选中组",
         langBtn: "EN",
         taskLbl: "类型",
-        taskInherit: "跟随全局",
-        taskHint: "只切换本组。跟随全局的素材组使用上方 task_type，切换时保留已上传的素材。",
+        taskHint: "仅切换本组类型，保留已上传的素材。",
         mixed: "混合模式",
         durLbl: "时长(秒)",
         fpsLbl: "帧率",
@@ -94,8 +93,7 @@ const I18N = {
         delSeg: "Delete Selected",
         langBtn: "中文",
         taskLbl: "Type",
-        taskInherit: "Global",
-        taskHint: "Override this segment only. Global follows task_type above. Uploaded media is kept when switching.",
+        taskHint: "Change only this segment. Switching keeps uploaded media.",
         mixed: "Mixed",
         durLbl: "Sec",
         fpsLbl: "FPS",
@@ -407,10 +405,10 @@ function openMediaPicker(kind, t, onSelect) {
     fetchMediaList(kind).then((items) => { allItems = items; drawList(); });
 }
 
-function defaultSegment() {
+function defaultSegment(taskType = "ref2v") {
     return {
         enabled: true,
-        taskType: "inherit",
+        taskType,
         seconds: 3.0,
         audioMode: "generate",
         continuity: true,
@@ -726,9 +724,11 @@ function attachDirectorUI(node) {
     ensureStyles();
 
     const timelineWidget = (node.widgets || []).find((w) => w.name === "timeline_data");
-    const taskWidget = (node.widgets || []).find((w) => w.name === "task_type");
+    // Keep the original widget slot so old workflows still restore width, seed and timeline by index.
+    const legacyTaskWidget = (node.widgets || []).find((w) => w.name === "task_type");
     const fpsWidget = (node.widgets || []).find((w) => w.name === "frame_rate");
     if (!timelineWidget) return;
+    hideTimelineWidget(legacyTaskWidget);
     hideTimelineWidget(timelineWidget);
     hideTimelineWidget(fpsWidget);
 
@@ -738,12 +738,21 @@ function attachDirectorUI(node) {
     runtimeLabel.textContent = "Tela …";
     updateRuntimeLabel(runtimeLabel);
 
-    // Drop the retired per-segment data even if an imported workflow is saved without edits.
+    // Migrate missing types and the 0.3.8 "inherit" option once, including disabled groups.
     let _lastSeenTlVal = "";
-    const readTimeline = (raw) => {
+    const readTimeline = (raw, persist = true) => {
         const parsed = parseState(raw);
         _lastSeenTlVal = String(raw || "");
-        if (removeRetiredControls(parsed)) {
+        const fallback = normalizeMode(legacyTaskWidget?.value, "ref2v");
+        let changed = removeRetiredControls(parsed);
+        for (const seg of parsed.segments) {
+            const task = segmentMode(seg, fallback);
+            if (seg.taskType !== task) {
+                seg.taskType = task;
+                changed = true;
+            }
+        }
+        if (changed && persist) {
             _lastSeenTlVal = JSON.stringify(parsed);
             node._telaProInternalWrite = true;
             try { timelineWidget.value = _lastSeenTlVal; }
@@ -755,13 +764,26 @@ function attachDirectorUI(node) {
     let selectedIdx = 0;
 
     const getFps = () => Math.max(1, Number(state.frameRate ?? fpsWidget?.value ?? 24) || 24);
+    // loadApiJson may assign timeline_data before task_type. Wait until the import
+    // has set both widgets before writing the migrated types back to the graph.
+    const loadExternalTimeline = (raw) => {
+        state = readTimeline(raw, false);
+        renderUI();
+        Promise.resolve().then(() => {
+            if (timelineWidget.value !== raw) return;
+            const migrated = readTimeline(raw);
+            if (timelineWidget.value !== raw) {
+                state = migrated;
+                renderUI();
+            }
+        });
+    };
     // Keep state synced whenever external callers (like app.loadApiJson) write timelineWidget.value or callback directly
     const origTlCb = timelineWidget.callback;
     timelineWidget.callback = function (v) {
         const res = origTlCb ? origTlCb.apply(this, arguments) : undefined;
         if (!node._telaProInternalWrite && typeof v === "string" && v.trim()) {
-            state = readTimeline(v);
-            renderUI();
+            loadExternalTimeline(v);
         }
         return res;
     };
@@ -777,8 +799,7 @@ function attachDirectorUI(node) {
                 set(v) {
                     desc.set.call(this, v);
                     if (!node._telaProInternalWrite && typeof v === "string" && v.trim()) {
-                        state = readTimeline(v);
-                        renderUI();
+                        loadExternalTimeline(v);
                     }
                 },
             });
@@ -833,8 +854,7 @@ function attachDirectorUI(node) {
         if (selectedIdx >= state.segments.length) selectedIdx = Math.max(0, state.segments.length - 1);
         const t = I18N[state.lang === "en" ? "en" : "zh"];
         const wired = isShotGroupsConnected();
-        const globalMode = normalizeMode(taskWidget?.value, "ref2v");
-        const modes = state.segments.map(seg => segmentMode(seg, globalMode));
+        const modes = state.segments.map(seg => seg.taskType);
         const mode = modes[selectedIdx];
         const modeLabels = { t2v: t.modeT2V, i2v: t.modeI2V, ref2v: t.modeRef2V };
         const previousScroll = container.querySelector(".tp-track")?.scrollLeft || 0;
@@ -859,7 +879,7 @@ function attachDirectorUI(node) {
         addBtn.className = "tp-btn primary";
         addBtn.textContent = t.addSeg;
         addBtn.onclick = () => {
-            state.segments.push(defaultSegment());
+            state.segments.push(defaultSegment(mode));
             selectedIdx = state.segments.length - 1;
             syncToWidget();
             renderUI();
@@ -887,7 +907,7 @@ function attachDirectorUI(node) {
         const badge = document.createElement("span");
         badge.className = "tp-badge";
         badge.textContent = `${modeLabel} · ${enabledSegs.length}/${state.segments.length} · ${totalSec.toFixed(1)}s · ${fps}fps`;
-        leftBar.append(element("span", "tp-version", "Pro 0.3.8"), addBtn, delBtn, badge);
+        leftBar.append(element("span", "tp-version", "Pro 0.3.9"), addBtn, delBtn, badge);
 
         const rightBar = document.createElement("div");
         rightBar.className = "tp-toolbar-right";
@@ -1041,13 +1061,12 @@ function attachDirectorUI(node) {
         const taskLbl = element("label", "", t.taskLbl);
         taskLbl.title = t.taskHint;
         const taskSel = element("select", "tp-select tp-task-type");
-        const inheritLabel = `${t.taskInherit} (${MODE_SHORT[globalMode]})`;
-        for (const [value, label] of Object.entries({ inherit: inheritLabel, ...modeLabels })) {
+        for (const [value, label] of Object.entries(modeLabels)) {
             const option = element("option", "", label);
             option.value = value;
             taskSel.appendChild(option);
         }
-        taskSel.value = segmentMode(seg);
+        taskSel.value = mode;
         taskSel.onchange = () => {
             seg.taskType = taskSel.value;
             syncToWidget();
@@ -1315,15 +1334,6 @@ function attachDirectorUI(node) {
         });
     };
 
-    if (taskWidget && !taskWidget._telaProHooked) {
-        taskWidget._telaProHooked = true;
-        const origCb = taskWidget.callback;
-        taskWidget.callback = function () {
-            const out = origCb ? origCb.apply(this, arguments) : undefined;
-            renderUI();
-            return out;
-        };
-    }
     if (fpsWidget && !fpsWidget._telaProHooked) {
         fpsWidget._telaProHooked = true;
         const origFpsCb = fpsWidget.callback;

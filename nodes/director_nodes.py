@@ -483,7 +483,7 @@ class TelaProDirector:
                 "audio_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["audio_vae"]}),
                 "task_type": (DIRECTOR_TASK_CHOICES, {
                     "default": "ref2v — 参考生视频 (Reference to Video)",
-                    "tooltip": "时间轴的默认类型。每个素材组可单独指定类型，只有选择“跟随全局”的组会随此设置切换。外接 ShotGroup 时按各组接线识别。",
+                    "tooltip": "兼容旧工作流的内部字段。请在每个素材组内选择类型。",
                 }),
                 "width": ("INT", {"default": 480, "min": 64, "max": 4096, "step": 32, "tooltip": _COMMON_PARAM_TOOLTIPS["width"]}),
                 "height": ("INT", {"default": 864, "min": 64, "max": 4096, "step": 32, "tooltip": _COMMON_PARAM_TOOLTIPS["height"]}),

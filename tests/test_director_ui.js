@@ -7,11 +7,12 @@ const { runInNewContext } = require("node:vm");
 
 const ui = readFileSync(join(__dirname, "../js/director_pro_ui.js"), "utf8");
 const api = { fetchApi: async () => ({ ok: false }) };
+let extension;
 const { parseState, makeSlot, segmentImages, mediaName, removeRetiredControls, updateRuntimeLabel,
-    attachDirectorUI, segmentMode } = runInNewContext(
-    ui.replace(/^import .*$/gm, "") + "\n({parseState, makeSlot, segmentImages, mediaName, removeRetiredControls, updateRuntimeLabel, attachDirectorUI, segmentMode})",
+    segmentMode } = runInNewContext(
+    ui.replace(/^import .*$/gm, "") + "\n({parseState, makeSlot, segmentImages, mediaName, removeRetiredControls, updateRuntimeLabel, segmentMode})",
     {
-        app: { registerExtension() {} },
+        app: { registerExtension(value) { extension = value; } },
         api,
         requestAnimationFrame() {},
         setTimeout() {},
@@ -36,7 +37,34 @@ function byClass(root, name) {
     });
 }
 
-test("segment task labels and aliases resolve before the global default", () => {
+// Configure the widgets after creating the UI, as LiteGraph does when restoring a graph.
+async function createDirector() {
+    class Director {
+        widgets = [
+            { name: "task_type", type: "combo", value: "ref2v" },
+            { name: "width", type: "number", value: 480 },
+            { name: "timeline_data", type: "text", value: "" },
+        ];
+        addDOMWidget(name, type, element) { return { element }; }
+        onConfigure({ widgets_values }) {
+            widgets_values.forEach((value, i) => { this.widgets[i].value = value; });
+        }
+    }
+    await extension.beforeRegisterNodeDef(Director, { name: "TelaProDirector" });
+    const node = new Director();
+    node.onNodeCreated();
+    const panel = node._telaProDomWidget.element;
+    const task = () => panel.querySelector(".tp-task-type");
+    const choose = value => { const el = task(); el.value = value; el.onchange(); };
+    const select = i => byClass(panel, "tp-seg-block")[i].onclick();
+    const configure = (taskType, state) => {
+        node.onConfigure({ widgets_values: [taskType, 640, JSON.stringify(state)] });
+    };
+    const saved = () => JSON.parse(node.widgets[2].value);
+    return { node, panel, task, choose, select, configure, saved };
+}
+
+test("segment task labels and aliases resolve before the legacy fallback", () => {
     for (const [segment, expected] of [
         [{ taskType: "t2v — Text to Video" }, "t2v"],
         [{ task_type: "FL2V · First and Last" }, "i2v"],
@@ -45,73 +73,121 @@ test("segment task labels and aliases resolve before the global default", () => 
         [{ taskType: "图生视频 I2V" }, "i2v"],
         [{ taskType: "首尾帧" }, "i2v"],
         [{ taskType: "参考生视频" }, "ref2v"],
-        [{ taskType: "inherit", type: "r2v" }, "inherit"],
-        [{ type: "input" }, "inherit"],
-        [{}, "inherit"],
     ]) {
         assert.equal(segmentMode(segment), expected);
         for (const mode of ["ref2v", "i2v", "t2v"]) {
-            assert.equal(segmentMode(segment, mode), expected === "inherit" ? mode : expected);
+            assert.equal(segmentMode(segment, mode), expected);
+        }
+    }
+    for (const segment of [{ taskType: "inherit", type: "r2v" }, { type: "input" }, {}]) {
+        assert.equal(segmentMode(segment), "ref2v");
+        for (const mode of ["ref2v", "i2v", "t2v"]) {
+            assert.equal(segmentMode(segment, mode), mode);
         }
     }
 });
 
-test("per-segment selectors survive changes of global type, active group and workflow reload", () => {
-    const global = { name: "task_type", value: "ref2v" };
-    const timeline = { name: "timeline_data", value: JSON.stringify({
+test("new groups use concrete modes and start with the selected group's mode", async () => {
+    const { panel, task, choose, select, saved } = await createDirector();
+    const add = () => panel.querySelector(".tp-toolbar-left").querySelector(".primary").onclick();
+    assert.deepEqual(task().children.map(o => o.value).sort(), ["i2v", "ref2v", "t2v"]);
+    assert.equal(task().value, "ref2v");
+    assert.equal(saved().segments[0].taskType, "ref2v");
+    choose("i2v");
+    add();
+    assert.equal(task().value, "i2v");
+    choose("t2v");
+    select(0);
+    add();
+    assert.equal(task().value, "i2v");
+    assert.deepEqual(saved().segments.map(s => s.taskType), ["i2v", "t2v", "i2v"]);
+    choose("ref2v");
+    select(0);
+    assert.equal(task().value, "i2v");
+});
+
+test("hidden task_type keeps its widget position and migrates old timelines on configure", async () => {
+    const { node, task, select, configure, saved } = await createDirector();
+    const legacy = node.widgets[0];
+    assert.equal(legacy.name, "task_type");
+    assert.equal(legacy.type, "combo");
+    assert.equal(legacy.hidden, true);
+    assert.equal(legacy.computeLayoutSize().maxHeight, 0);
+    configure("i2v — 图生视频 / 首尾帧 (Image to Video)", { segments: [
+        { firstFrame: "a.png" }, { taskType: "inherit", enabled: false }, { taskType: "t2v" },
+    ] });
+    assert.equal(node.widgets[1].value, 640);
+    assert.equal(task().value, "i2v");
+    assert.deepEqual(saved().segments.map(s => s.taskType), ["i2v", "i2v", "t2v"]);
+    select(2);
+    assert.equal(task().value, "t2v");
+    configure("ref2v", saved());
+    select(0);
+    assert.equal(task().value, "i2v");
+    assert.equal(saved().segments[0].firstFrame, "a.png");
+    configure("t2v", { segments: [{ prompt: "Legacy text" }] });
+    assert.equal(task().value, "t2v");
+    assert.equal(saved().segments[0].taskType, "t2v");
+});
+
+test("API import accepts timeline_data before the legacy task_type and keeps later edits", async () => {
+    const { node, task, choose, select, saved } = await createDirector();
+    const [legacy, , timeline] = node.widgets;
+    timeline.value = JSON.stringify({ segments: [{ firstFrame: "start.png" }, { taskType: "t2v" }] });
+    timeline.callback(timeline.value);
+    legacy.value = "i2v";
+    await Promise.resolve();
+    assert.equal(task().value, "i2v");
+    assert.deepEqual(saved().segments.map(s => s.taskType), ["i2v", "t2v"]);
+    timeline.callback(timeline.value);
+    await Promise.resolve();
+    choose("ref2v");
+    select(1);
+    assert.deepEqual(saved().segments.map(s => s.taskType), ["ref2v", "t2v"]);
+    assert.equal(saved().segments[0].firstFrame, "start.png");
+});
+
+test("per-segment selectors survive changes of active group and workflow reload", async () => {
+    const { panel, task, choose, select, configure, saved } = await createDirector();
+    configure("ref2v", {
         global: { commonEnabled: true, refs: ["shared.png"], refVideos: ["clip.mp4"] },
         segments: [
             { prompt: "Intro", seconds: 1.6 },
             { prompt: "Close-up", firstFrame: "first.png", lastFrame: "last.png", continuity: false },
             { prompt: "End", refs: ["end.png"], refVideos: ["clip.mp4"], swapEnabled: true },
         ],
-    }) };
-    const node = {
-        widgets: [global, timeline],
-        addDOMWidget(name, type, element) { return { element }; },
-    };
-    attachDirectorUI(node);
-    const panel = node._telaProDomWidget.element;
-    const task = () => panel.querySelector(".tp-task-type");
+    });
     const slots = () => byClass(panel.querySelector(".tp-card"), "tp-slot").length;
-    const select = i => byClass(panel, "tp-seg-block")[i].onclick();
-    const choose = value => { const el = task(); el.value = value; el.onchange(); };
     const captions = () => byClass(panel, "tp-seg-block-sub").map(el => el.textContent);
-    assert.equal(task().value, "inherit");
+    assert.equal(task().value, "ref2v");
+    choose("t2v");
     select(1);
     choose("i2v");
     assert.equal(slots(), 2);
     select(2);
     choose("ref2v");
     assert.equal(slots(), 9);
-    global.value = "t2v";
-    global.callback();
     assert.equal(task().value, "ref2v");
     assert.deepEqual(captions(), ["T2V · Intro", "I2V · FF · LF", "Ref2V · P2 V1 A0 · Swap"]);
     select(0);
     assert.equal(slots(), 0);
     assert.equal(byClass(panel.querySelector(".tp-common-box"), "tp-slot").length, 3);
     assert.match(panel.querySelector(".tp-badge").textContent, /混合模式/);
-    choose("t2v");
     select(1);
     choose("t2v");
     assert.equal(slots(), 0);
     choose("i2v");
-    global.value = "ref2v";
-    global.callback();
-    node._telaProReload();
+    configure("t2v", saved());
+    select(1);
     assert.equal(task().value, "i2v");
     assert.equal(slots(), 2);
-    const saved = JSON.parse(timeline.value);
-    assert.deepEqual(saved.segments.map(s => s.taskType), ["t2v", "i2v", "ref2v"]);
-    assert.equal(saved.segments[1].firstFrame, "first.png");
-    assert.equal(saved.segments[1].lastFrame, "last.png");
-    assert.equal(saved.segments[1].continuity, false);
-    assert.deepEqual(saved.segments[2].refs, ["end.png"]);
-    assert.deepEqual(saved.global.refs, ["shared.png"]);
-    choose("inherit");
-    assert.equal(slots(), 9);
-    assert.equal(JSON.parse(timeline.value).segments[1].taskType, "inherit");
+    const state = saved();
+    assert.deepEqual(state.segments.map(s => s.taskType), ["t2v", "i2v", "ref2v"]);
+    assert.equal(state.segments[1].firstFrame, "first.png");
+    assert.equal(state.segments[1].lastFrame, "last.png");
+    assert.equal(state.segments[1].continuity, false);
+    assert.deepEqual(state.segments[2].refs, ["end.png"]);
+    assert.deepEqual(state.global.refs, ["shared.png"]);
 });
 
 test("runtime label tracks the installed Tela release independently of its ABI", async () => {
