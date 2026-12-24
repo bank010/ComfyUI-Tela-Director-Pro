@@ -1,6 +1,6 @@
 # ComfyUI-Tela-Director-Pro
 
-**Pro 0.3.7** 对接 [Tela v0.5.26](https://github.com/sfumato-ai/tela/releases/tag/v0.5.26)。支持 MiniMax-H3 视频和图像、Viggle Remake 人物替换、Ideogram 4.6 图像生成与编辑。无需安装其他 Tela 插件。
+**Pro 0.3.8** 对接 [Tela v0.5.26](https://github.com/sfumato-ai/tela/releases/tag/v0.5.26)。支持 MiniMax-H3 视频和图像、Viggle Remake 人物替换、Ideogram 4.6 图像生成与编辑。无需安装其他 Tela 插件。
 
 ## 已有用户如何升级
 
@@ -10,10 +10,11 @@
 
 插件识别 Linux 的 `libtela.so` 和 Windows 的 `tela.dll`，也支持旧版 `libh3.so`、`h3.dll` 和 ABI v4/v5。旧工作流可沿用原配置。多路独立参考音频需要 ABI v5。旧运行时即使 ABI 相同，也不一定支持新功能。
 
-## 0.3.7 多段导演台
+## 0.3.8 多段导演台
 
-打开 **Tela Pro Director (多段导演台)**，选择 `ref2v`。左上角显示插件版本 **Pro 0.3.7**，右下角显示当前引擎版本（如 **Tela v0.5.26**），悬停可查看 ABI。如果显示旧界面，请在重启 ComfyUI 后强制刷新页面。要直接使用时间轴，请断开 `shot_groups`，已连接的分段积木仍然优先。
+打开 **Tela Pro Director (多段导演台)**。左上角显示插件版本 **Pro 0.3.8**，右下角显示当前引擎版本（如 **Tela v0.5.26**），悬停可查看 ABI。如果显示旧界面，请在重启 ComfyUI 后强制刷新页面。要直接使用时间轴，请断开 `shot_groups`，已连接的分段积木仍然优先。
 
+- **分段类型** 点击时间轴里的素材组，在「类型」中选择文生视频、图生视频或参考生视频。只有「跟随全局」的组会跟随顶部 `task_type` 切换。各段共用模型，混排时推荐使用 Ref2VA。
 - **旧工作流** 兼容以对象保存的图片、视频和音频。重新载入时按上传路径显示素材，保留各组的提示词、时长和图片顺序。
 - **普通参考图** 直接上传图片，填写提示词和时长即可。参考生视频会忽略旧版时间轴内的逐图锁帧和 RefMod 设置。原先已接线的外部节点仍然有效。
 - 第二组起可单独勾选**衔接上一组**。导演台的全局衔接方式需选择“上一段末帧”或“上一段尾部引导”。取消勾选后可独立生成该组。
@@ -109,7 +110,7 @@ H3 节点直接连接 ComfyUI 的 `UNETLoader`、`LoraLoaderModelOnly`、`CLIPLo
 
 | 节点名 | 作用说明 |
 |---|---|
-| **`Tela Pro Director (多段导演台)`** | 长视频主控台：切换 `ref2v` / `i2v` / `t2v`，内置可视化时间轴（中英文 `ZH/EN` 切换、小数秒数、自定义帧率、每段声音与 `Pins` 开关），也支持接入 `shot_groups` 积木链 |
+| **`Tela Pro Director (多段导演台)`** | 在一条时间轴上混排文生、首尾帧图生和参考生视频，逐段设置类型、时长、声音与衔接，也可接入 `shot_groups` 积木链 |
 | **`Tela Pro Second Pass (二采)`** | 接入导演台 `second_pass`，选择分段采样、放大后细化或原尺寸二采 |
 | **`Tela Pro Extend (音画续写)`** | 用已有视频或上一段的结尾续写，仅输出新增内容 |
 | **`Tela Pro ControlNet (结构控制)`** | 用预处理好的姿态、深度或边缘图控制画面，支持逐帧输入 |
@@ -172,7 +173,7 @@ H3 节点直接连接 ComfyUI 的 `UNETLoader`、`LoraLoaderModelOnly`、`CLIPLo
 
 ### 1. 模型与任务控制
 - **`model` / `clip` / `video_vae` / `audio_vae`**：直连 ComfyUI 官方加载器。
-- **`task_type`**（导演台）：`ref2v`（参考生视频）、`i2v`（图生视频/首尾帧过渡）、`t2v`（纯文生视频）。
+- **`task_type`** 是导演台默认类型。每个素材组可选「跟随全局」、`t2v`（文生）、`i2v`（首尾帧）或 `ref2v`（参考生视频）。
 
 ### 2. 尺寸、时长与帧率
 - **`width` / `height`**：输出像素宽高，自动对齐到 32 的倍数。竖屏常用 `480×864`（快测）或 `736×1312`（高清），横屏对调即可。

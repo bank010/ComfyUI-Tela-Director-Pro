@@ -2,6 +2,20 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
 const SEG_COLORS = ["#2b7a58", "#2d6a9f", "#7d54a8", "#a86b2d", "#2d8a8a", "#9f4b67"];
+const MODE_SHORT = { t2v: "T2V", i2v: "I2V", ref2v: "Ref2V" };
+
+// Match core.plan._normalize_task_type for short keys and translated labels.
+function normalizeMode(raw, fallback) {
+    const key = String(raw || "").trim().toLowerCase().split(/[\s·—–,-]/, 1)[0];
+    if (key === "t2v" || key.startsWith("文生")) return "t2v";
+    if (key === "i2v" || key === "fl2v" || /^(图生|首尾)/.test(key)) return "i2v";
+    if (key === "ref2v" || key === "r2v" || key.startsWith("参考")) return "ref2v";
+    return fallback;
+}
+
+function segmentMode(seg, fallback = "inherit") {
+    return normalizeMode(seg.taskType || seg.task_type || seg.type || seg.taskKey, fallback);
+}
 
 function calcFramesFromSeconds(seconds, fps) {
     const s = Math.max(0.1, Number(seconds) || 3.0);
@@ -18,6 +32,10 @@ const I18N = {
         addSeg: "+ 添加素材组",
         delSeg: "删除选中组",
         langBtn: "EN",
+        taskLbl: "类型",
+        taskInherit: "跟随全局",
+        taskHint: "只切换本组。跟随全局的素材组使用上方 task_type，切换时保留已上传的素材。",
+        mixed: "混合模式",
         durLbl: "时长(秒)",
         fpsLbl: "帧率",
         audioLbl: "声音",
@@ -30,7 +48,7 @@ const I18N = {
         commonOff: "公共参数（所有素材组共享：未启用）",
         enableCommon: "启用公共参数",
         disableCommon: "关闭公共参数",
-        commonMedia: "公共参考图 / 视频 / 音频",
+        commonMedia: "公共参考图 / 视频 / 音频（仅 Ref2V）",
         commonPromptPh: "公共提示词（如 <Picture 1> 人物外貌锁死，会拼接到每组前面）",
         commonPic: "公共图1",
         commonVid: "公共视频1",
@@ -75,6 +93,10 @@ const I18N = {
         addSeg: "+ Add Segment",
         delSeg: "Delete Selected",
         langBtn: "中文",
+        taskLbl: "Type",
+        taskInherit: "Global",
+        taskHint: "Override this segment only. Global follows task_type above. Uploaded media is kept when switching.",
+        mixed: "Mixed",
         durLbl: "Sec",
         fpsLbl: "FPS",
         audioLbl: "Audio",
@@ -87,12 +109,12 @@ const I18N = {
         commonOff: "Shared Params (Common across segments: OFF)",
         enableCommon: "Enable Shared",
         disableCommon: "Disable Shared",
-        commonMedia: "Shared Picture / Video / Audio",
+        commonMedia: "Shared Picture / Video / Audio (Ref2V only)",
         commonPromptPh: "Shared prompt (e.g., <Picture 1> identity anchor, prepended to each segment)",
         commonPic: "Shared Pic 1",
         commonVid: "Shared Video 1",
         commonAud: "Shared Audio 1",
-        linkPrevious: "Continue previous", linkHint: "Uses the global continuity mode unless it is off.",
+        linkPrevious: "Continue", linkHint: "Continue from the preceding enabled segment unless global continuity is off.",
         segTitle: (i) => `Segment ${i}`,
         kfTitle: "First / Last Frame (leave empty for continuity)",
         firstFrame: "First Frame",
@@ -110,7 +132,7 @@ const I18N = {
         promptHintT2V: "Describe scene, camera, action, and sound",
         promptPh: "Enter segment prompt...",
         t2vHint: "Text-to-Video (T2V): only duration and prompt are needed.",
-        swapPinsLbl: "Character swap",
+        swapPinsLbl: "Swap",
         swapControlledExt: "Swap and pins controlled by pins_cfg",
         swapOn: "Enabled",
         swapOff: "Disabled",
@@ -167,7 +189,7 @@ function ensureStyles() {
             padding: 6px; display: flex; flex-direction: column; gap: 4px;
         }
         .tp-ruler { display: flex; justify-content: space-between; font-size: 10px; color: #7d8799; }
-        .tp-track { display: flex; gap: 3px; min-height: 44px; align-items: stretch; }
+        .tp-track { display: flex; position: relative; gap: 3px; min-height: 44px; align-items: stretch; overflow-x: auto; }
         .tp-seg-block {
             border-radius: 4px; padding: 4px 6px; cursor: pointer;
             display: flex; flex-direction: column; justify-content: space-between;
@@ -196,6 +218,7 @@ function ensureStyles() {
             background: #101318; color: #edf1f7; border: 1px solid #323b4c;
             border-radius: 4px; padding: 3px 6px; font-size: 11px; box-sizing: border-box;
         }
+        .tp-task-type { cursor: pointer; }
         .tp-grid-2 { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 10px; }
         .tp-wrap .tp-version { color: #96b8e4; font-size: 11px; font-weight: 600; }
         .tp-media-sec {
@@ -387,6 +410,7 @@ function openMediaPicker(kind, t, onSelect) {
 function defaultSegment() {
     return {
         enabled: true,
+        taskType: "inherit",
         seconds: 3.0,
         audioMode: "generate",
         continuity: true,
@@ -636,10 +660,33 @@ function makeSlot(label, ref, kind, t, onChange) {
 }
 
 // Count shared and local references in the same order as the renderer.
-function segmentImages(common, seg) {
-    const refs = [...(common.commonEnabled ? common.refs || [] : []), ...(seg.refs || [])];
+function segmentRefs(common, seg, key) {
+    const shared = common.commonEnabled ? common[key] || [] : [];
+    const local = seg[key] || [];
+    const refs = key === "refs" ? [...shared, ...local] : [...local, ...shared];
     const names = refs.map(ref => mediaName(ref));
-    return [...new Set(names.filter(Boolean))].slice(0, 9);
+    return [...new Set(names.filter(Boolean))].slice(0, key === "refs" ? 9 : 3);
+}
+
+function segmentImages(common, seg) {
+    return segmentRefs(common, seg, "refs");
+}
+
+function segmentCaption(common, seg, mode, pinsConnected) {
+    const parts = [MODE_SHORT[mode]];
+    if (mode === "t2v") {
+        if (seg.prompt) parts.push(String(seg.prompt).slice(0, 24));
+    } else if (mode === "i2v") {
+        if (mediaName(seg.firstFrame)) parts.push("FF");
+        if (mediaName(seg.lastFrame)) parts.push("LF");
+    } else {
+        const np = segmentImages(common, seg).length;
+        const nv = segmentRefs(common, seg, "refVideos").length;
+        const na = segmentRefs(common, seg, "refAudios").length;
+        parts.push(`P${np} V${nv} A${na}`);
+        if (seg.swapEnabled && !pinsConnected) parts.push("Swap");
+    }
+    return parts.join(" · ");
 }
 
 function element(tag, className, text) {
@@ -708,12 +755,6 @@ function attachDirectorUI(node) {
     let selectedIdx = 0;
 
     const getFps = () => Math.max(1, Number(state.frameRate ?? fpsWidget?.value ?? 24) || 24);
-    const getMode = () => {
-        const v = String(taskWidget?.value || "").toLowerCase();
-        if (v.includes("t2v")) return "t2v";
-        if (v.includes("i2v")) return "i2v";
-        return "ref2v";
-    };
     // Keep state synced whenever external callers (like app.loadApiJson) write timelineWidget.value or callback directly
     const origTlCb = timelineWidget.callback;
     timelineWidget.callback = function (v) {
@@ -792,7 +833,11 @@ function attachDirectorUI(node) {
         if (selectedIdx >= state.segments.length) selectedIdx = Math.max(0, state.segments.length - 1);
         const t = I18N[state.lang === "en" ? "en" : "zh"];
         const wired = isShotGroupsConnected();
-        const mode = getMode();
+        const globalMode = normalizeMode(taskWidget?.value, "ref2v");
+        const modes = state.segments.map(seg => segmentMode(seg, globalMode));
+        const mode = modes[selectedIdx];
+        const modeLabels = { t2v: t.modeT2V, i2v: t.modeI2V, ref2v: t.modeRef2V };
+        const previousScroll = container.querySelector(".tp-track")?.scrollLeft || 0;
         container.classList.toggle("wired-disabled", wired);
         container.innerHTML = "";
 
@@ -837,11 +882,12 @@ function attachDirectorUI(node) {
         const enabledSegs = state.segments.filter((s) => s.enabled !== false);
         const totalSec = enabledSegs.reduce((acc, s) => acc + Math.max(0.1, Number(s.seconds ?? 3.0)), 0);
         const totalFrames = enabledSegs.reduce((acc, s) => acc + calcFramesFromSeconds(s.seconds ?? 3.0, fps), 0);
-        const modeLabel = mode === "t2v" ? t.modeT2V : (mode === "i2v" ? t.modeI2V : t.modeRef2V);
+        const activeModes = modes.filter((_, i) => state.segments[i].enabled !== false);
+        const modeLabel = new Set(activeModes).size > 1 ? t.mixed : modeLabels[activeModes[0] || mode];
         const badge = document.createElement("span");
         badge.className = "tp-badge";
         badge.textContent = `${modeLabel} · ${enabledSegs.length}/${state.segments.length} · ${totalSec.toFixed(1)}s · ${fps}fps`;
-        leftBar.append(element("span", "tp-version", "Pro 0.3.7"), addBtn, delBtn, badge);
+        leftBar.append(element("span", "tp-version", "Pro 0.3.8"), addBtn, delBtn, badge);
 
         const rightBar = document.createElement("div");
         rightBar.className = "tp-toolbar-right";
@@ -911,24 +957,17 @@ function attachDirectorUI(node) {
             top.textContent = `#${idx + 1} · ${sec.toFixed(1)}s`;
             const sub = document.createElement("div");
             sub.className = "tp-seg-block-sub";
-            if (mode === "t2v") {
-                sub.textContent = seg.prompt ? seg.prompt.slice(0, 24) : "T2V";
-            } else if (mode === "i2v") {
-                sub.textContent = `${seg.firstFrame ? "FF" : "T2V"}${seg.lastFrame ? "+LF" : ""}`;
-            } else {
-                const np = segmentImages(state.global, seg).length;
-                const nv = (seg.refVideos || []).filter(ref => mediaName(ref)).length;
-                const na = (seg.refAudios || []).filter(ref => mediaName(ref)).length;
-                sub.textContent = `P${np} V${nv} A${na}` + (seg.swapEnabled && !isPinsConnected() ? " · Swap" : "");
-            }
+            sub.textContent = segmentCaption(state.global, seg, modes[idx], isPinsConnected());
+            blk.title = `${top.textContent} · ${sub.textContent}`;
             blk.append(top, sub);
             track.appendChild(blk);
         });
         bar.append(ruler, track);
         container.appendChild(bar);
 
-        // 3. Common Shared Params (shown in ref2v mode)
-        if (mode === "ref2v") {
+        // 3. The common prompt applies to all segments. Only Ref2V consumes common media.
+        const hasRef = modes.includes("ref2v");
+        if (hasRef || state.global.commonEnabled) {
             const common = state.global;
             const cBox = document.createElement("div");
             cBox.className = "tp-common-box";
@@ -952,19 +991,22 @@ function attachDirectorUI(node) {
 
             if (common.commonEnabled) {
                 const cGrid = document.createElement("div");
-                cGrid.className = "tp-grid-2";
-                const cSlots = document.createElement("div");
-                cSlots.className = "tp-media-sec";
-                cSlots.innerHTML = `<div class="tp-media-sec-title"><span>${t.commonMedia}</span></div>`;
-                const cRow = document.createElement("div");
-                cRow.className = "tp-slots";
-                common.refs = common.refs || [];
-                common.refVideos = common.refVideos || [];
-                common.refAudios = common.refAudios || [];
-                cRow.appendChild(makeSlot(t.commonPic, common.refs[0] || "", "image", t, (v) => { common.refs = v ? [v] : []; syncCommonImages(); }));
-                cRow.appendChild(makeSlot(t.commonVid, common.refVideos[0] || "", "video", t, (v) => { common.refVideos = v ? [v] : []; syncToWidget(); renderUI(); }));
-                cRow.appendChild(makeSlot(t.commonAud, common.refAudios[0] || "", "audio", t, (v) => { common.refAudios = v ? [v] : []; syncToWidget(); renderUI(); }));
-                cSlots.appendChild(cRow);
+                if (hasRef) {
+                    cGrid.className = "tp-grid-2";
+                    const cSlots = document.createElement("div");
+                    cSlots.className = "tp-media-sec";
+                    cSlots.innerHTML = `<div class="tp-media-sec-title"><span>${t.commonMedia}</span></div>`;
+                    const cRow = document.createElement("div");
+                    cRow.className = "tp-slots";
+                    common.refs = common.refs || [];
+                    common.refVideos = common.refVideos || [];
+                    common.refAudios = common.refAudios || [];
+                    cRow.appendChild(makeSlot(t.commonPic, common.refs[0] || "", "image", t, (v) => { common.refs = v ? [v] : []; syncCommonImages(); }));
+                    cRow.appendChild(makeSlot(t.commonVid, common.refVideos[0] || "", "video", t, (v) => { common.refVideos = v ? [v] : []; syncToWidget(); renderUI(); }));
+                    cRow.appendChild(makeSlot(t.commonAud, common.refAudios[0] || "", "audio", t, (v) => { common.refAudios = v ? [v] : []; syncToWidget(); renderUI(); }));
+                    cSlots.appendChild(cRow);
+                    cGrid.appendChild(cSlots);
+                }
 
                 const cPrompt = document.createElement("textarea");
                 cPrompt.className = "tp-textarea";
@@ -972,7 +1014,7 @@ function attachDirectorUI(node) {
                 cPrompt.placeholder = t.commonPromptPh;
                 cPrompt.value = common.prompt || "";
                 cPrompt.oninput = () => { common.prompt = cPrompt.value; syncToWidget(); };
-                cGrid.append(cSlots, cPrompt);
+                cGrid.appendChild(cPrompt);
                 cBox.appendChild(cGrid);
             }
             container.appendChild(cBox);
@@ -995,6 +1037,23 @@ function attachDirectorUI(node) {
         const hLbl = document.createElement("strong");
         hLbl.style.color = "#8ee0b2";
         hLbl.textContent = t.segTitle(selectedIdx + 1);
+
+        const taskLbl = element("label", "", t.taskLbl);
+        taskLbl.title = t.taskHint;
+        const taskSel = element("select", "tp-select tp-task-type");
+        const inheritLabel = `${t.taskInherit} (${MODE_SHORT[globalMode]})`;
+        for (const [value, label] of Object.entries({ inherit: inheritLabel, ...modeLabels })) {
+            const option = element("option", "", label);
+            option.value = value;
+            taskSel.appendChild(option);
+        }
+        taskSel.value = segmentMode(seg);
+        taskSel.onchange = () => {
+            seg.taskType = taskSel.value;
+            syncToWidget();
+            renderUI();
+        };
+        taskLbl.appendChild(taskSel);
 
         const secLbl = document.createElement("label");
         secLbl.textContent = t.durLbl + ":";
@@ -1038,6 +1097,7 @@ function attachDirectorUI(node) {
         const audSel = document.createElement("select");
         audSel.className = "tp-select";
         for (const [val, txt] of [["generate", t.audioGen], ["forced", t.audioForced], ["none", t.audioNone]]) {
+            if (val === "forced" && mode !== "ref2v") continue;
             const o = document.createElement("option");
             o.value = val;
             o.textContent = txt;
@@ -1051,8 +1111,8 @@ function attachDirectorUI(node) {
         };
         audLbl.appendChild(audSel);
 
-        hLeft.append(chk, hLbl, secLbl, fHint, audLbl);
-        if (selectedIdx > 0) {
+        hLeft.append(chk, hLbl, taskLbl, secLbl, fHint, audLbl);
+        if (state.segments.slice(0, selectedIdx).some(s => s.enabled !== false)) {
             const label = element("label", "", t.linkPrevious);
             label.title = t.linkHint;
             const link = element("input");
@@ -1116,7 +1176,15 @@ function attachDirectorUI(node) {
         ta.className = "tp-textarea";
         ta.placeholder = t.promptPh;
         ta.value = seg.prompt || "";
-        ta.oninput = () => { seg.prompt = ta.value; syncToWidget(); };
+        ta.oninput = () => {
+            seg.prompt = ta.value;
+            if (mode === "t2v") {
+                const block = track.children[selectedIdx];
+                block.lastElementChild.textContent = segmentCaption(state.global, seg, mode, isPinsConnected());
+                block.title = `${block.firstElementChild.textContent} · ${block.lastElementChild.textContent}`;
+            }
+            syncToWidget();
+        };
 
         if (mode === "t2v") {
             const t2vSec = document.createElement("div");
@@ -1235,7 +1303,16 @@ function attachDirectorUI(node) {
         statusBar.append(t.statusReady(enabledSegs.length, totalSec, totalFrames, fps), runtimeLabel);
         container.appendChild(statusBar);
 
-        requestAnimationFrame(measureAndFit);
+        requestAnimationFrame(() => {
+            measureAndFit();
+            track.scrollLeft = previousScroll;
+            const active = track.children[selectedIdx];
+            if (!active || track.scrollWidth <= track.clientWidth) return;
+            const left = active.offsetLeft;
+            const right = left + active.offsetWidth;
+            if (left < track.scrollLeft) track.scrollLeft = left;
+            else if (right > track.scrollLeft + track.clientWidth) track.scrollLeft = right - track.clientWidth;
+        });
     };
 
     if (taskWidget && !taskWidget._telaProHooked) {

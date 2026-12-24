@@ -124,12 +124,15 @@ class TestRefMod(unittest.TestCase):
                              ((9,), ("v2", "v3"), ("a3",), local))
             d = director.TelaProDirector()
             d.run(**common, task_type="ref2v", timeline_data="", shot_groups=two, refmods=shared)
-            self.assertEqual([s.refmods for s in run.call_args.args[0]], [shared + local, shared])
+            self.assertEqual([s.refmods for s in run.call_args.args[0]], [shared + local, ()])
             self.assertEqual(two[0].refmods, local)
             d.run(**common, task_type="ref2v", timeline_data='[{"prompt":"test","frames":73}]', refmods=shared)
             self.assertEqual(run.call_args.args[0][0].refmods, shared)
+            d.run(**common, task_type="t2v", timeline_data="", shot_groups=two)
+            self.assertEqual([(s.task_type, s.refmods) for s in run.call_args.args[0]],
+                             [("ref2v", local), ("t2v", ())])
             with self.assertRaisesRegex(ValueError, "Ref2V"):
-                d.run(**common, task_type="t2v", timeline_data="", shot_groups=two)
+                d.run(**common, task_type="t2v", timeline_data="", shot_groups=two[1:], refmods=shared)
             with self.assertRaisesRegex(ValueError, "Viggle Remake"):
                 director.TelaProReferenceToVideo().run(**common, seconds=3, frame_rate=24, prompt="a",
                                                        pins_cfg={"enabled": True}, **extra)

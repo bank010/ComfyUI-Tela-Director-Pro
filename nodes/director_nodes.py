@@ -34,7 +34,7 @@ CONTINUITY_CHOICES = ["关闭", "上一段末帧", "上一段尾部引导"]
 CONTINUITY_MAP = {"关闭": "off", "上一段末帧": "last_frame", "上一段尾部引导": "tail_guide"}
 
 _COMMON_MODEL_TOOLTIPS = {
-    "model": "主扩散模型：接 ComfyUI 官方 UNETLoader（支持串接 LoraLoaderModelOnly）。Ref2V 选 ref2va 权重，I2V/T2V 选 fl2va 权重。",
+    "model": "主扩散模型：接 ComfyUI 官方 UNETLoader（支持串接 LoraLoaderModelOnly）。包含 Ref2V 的时间轴推荐 Ref2VA，只有 I2V/T2V 时推荐 FL2VA。",
     "clip": "文本/视觉编码器：接 ComfyUI 官方 CLIPLoader（type 必须选择 minimax）。",
     "video_vae": "视频 VAE：接 ComfyUI 官方 VAELoader（如 minimax_h3_video_vae_int8_convrot 或 fp16）。",
     "audio_vae": "音频 VAE：接 ComfyUI 官方 VAELoader（必须为 minimax_h3_audio_vae_fp32，否则无声或参考编码失败）。",
@@ -378,7 +378,7 @@ class TelaProShotGroup:
     """多段接线积木：定义单个片段（ref2v / i2v / t2v）并串联进 shot_groups。"""
 
     CATEGORY = "TelaDirectorPro"
-    DESCRIPTION = "纯接线模式的多段积木：每个积木代表一段视频，通过 prev_groups 串成一条链后接进 Tela Pro Director 的 shot_groups。"
+    DESCRIPTION = "每个积木是一段。接首帧或尾帧使用 I2V，接参考素材使用 Ref2V，只填提示词使用 T2V。通过 prev_groups 串联后接导演台的 shot_groups。"
     FUNCTION = "pack"
     RETURN_TYPES = ("TELA_PRO_SHOT_GROUP",)
     RETURN_NAMES = ("shot_groups",)
@@ -468,7 +468,7 @@ class TelaProDirector:
     """多段长视频导演台（对齐 bank010）：支持 ref2v / i2v / t2v，可选 Pins 人物替换（启用/禁用）及中英文界面切换。"""
 
     CATEGORY = "TelaDirectorPro"
-    DESCRIPTION = "多段长视频导演台：支持 ref2v（参考图/视频/音频）、i2v（首尾帧）、t2v（文生），内置时间轴 UI 与中英文切换，也支持外接 ShotGroup 积木链。"
+    DESCRIPTION = "同一时间轴可混排文生视频、首尾帧图生视频和参考生视频。各组共用一个模型，混排参考素材时推荐使用 Ref2VA。"
     FUNCTION = "run"
     RETURN_TYPES = ("IMAGE", "AUDIO", "LATENT", "FLOAT", "INT", "STRING")
     RETURN_NAMES = ("images", "audio", "latent", "fps", "frame_count", "report")
@@ -483,7 +483,7 @@ class TelaProDirector:
                 "audio_vae": ("VAE", {"tooltip": _COMMON_MODEL_TOOLTIPS["audio_vae"]}),
                 "task_type": (DIRECTOR_TASK_CHOICES, {
                     "default": "ref2v — 参考生视频 (Reference to Video)",
-                    "tooltip": "选择整条时间轴的任务模式：ref2v（参考图/视频/音频生成）、i2v（首尾帧过渡）、t2v（纯文生视频）。",
+                    "tooltip": "时间轴的默认类型。每个素材组可单独指定类型，只有选择“跟随全局”的组会随此设置切换。外接 ShotGroup 时按各组接线识别。",
                 }),
                 "width": ("INT", {"default": 480, "min": 64, "max": 4096, "step": 32, "tooltip": _COMMON_PARAM_TOOLTIPS["width"]}),
                 "height": ("INT", {"default": 864, "min": 64, "max": 4096, "step": 32, "tooltip": _COMMON_PARAM_TOOLTIPS["height"]}),
@@ -541,8 +541,6 @@ class TelaProDirector:
         w = snap_canvas(width)
         h = snap_canvas(height)
         cont_mode = CONTINUITY_MAP.get(continuity, "off")
-        low = task_type.lower()
-        eff_task = "t2v" if "t2v" in low else ("i2v" if "i2v" in low else "ref2v")
         has_external_pins = pins_cfg is not None
         swap_en = bool(pc.get("enabled", False))
         pins_val = str(pc.get("pins") or "")
@@ -554,20 +552,13 @@ class TelaProDirector:
             shots: list[ShotSpec] = []
             for idx, g in enumerate(shot_groups, start=1):
                 eff_frames = frames_for_seconds(g.duration_sec, fps) if g.duration_sec is not None else g.frames
-                if has_external_pins:
-                    s_en, s_pins, s_ku = swap_en, pins_val, ku_val
-                else:
-                    s_en, s_pins, s_ku = g.swap_enabled, g.pins, g.keyframe_until
-                shots.append(replace(
-                    g,
-                    index=idx,
-                    frames=eff_frames,
-                    task_type=eff_task,
-                    swap_enabled=s_en,
-                    pins=s_pins,
-                    frame_pins=frame_pins if has_external_pins else g.frame_pins,
-                    keyframe_until=s_ku,
-                ))
+                # ShotGroup already inferred the task from its own wired inputs.
+                shot = replace(g, index=idx, frames=eff_frames)
+                if shot.task_type != "ref2v":
+                    shot = replace(shot, swap_enabled=False, pins="", frame_pins=(), keyframe_until=0.9)
+                elif has_external_pins:
+                    shot = replace(shot, swap_enabled=swap_en, pins=pins_val, frame_pins=frame_pins, keyframe_until=ku_val)
+                shots.append(shot)
             layout = TimelineLayout(
                 width=w, height=h, ref_max_size=max(w, h), frame_rate=fps,
                 continuity_enabled=(cont_mode != "off"),
@@ -577,7 +568,7 @@ class TelaProDirector:
         else:
             shots, layout = parse_timeline_data(
                 timeline_data,
-                task_type=eff_task,
+                task_type=task_type,
                 global_prompt="",
                 width=w, height=h, ref_max_size=max(w, h), frame_rate=float(frame_rate or 24.0),
                 default_swap_enabled=swap_en,
@@ -589,7 +580,9 @@ class TelaProDirector:
             )
 
         if refmods:
-            shots = [replace(s, refmods=(*refmods, *s.refmods)) for s in shots]
+            if not any(s.task_type == "ref2v" for s in shots):
+                raise ValueError("已连接 RefMod，请至少将一个素材组设为 Ref2V。")
+            shots = [replace(s, refmods=(*refmods, *s.refmods)) if s.task_type == "ref2v" else s for s in shots]
 
         if second_pass is not None:
             if rt.get("upscale"):

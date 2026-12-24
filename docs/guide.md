@@ -1,8 +1,16 @@
 # 节点与参数参考
 
+## 混排不同类型的片段
+
+在同一个 **Tela Pro Director** 里，第一组选择 T2V 并填写提示词，第二组选择 I2V 并上传首帧或尾帧，第三组选择 Ref2V 并添加参考素材。各组共用模型和采样参数，包含参考段时建议使用 Ref2VA 和匹配的 LoRA。需要独立镜头时，取消该组的「衔接上一组」。
+
+- 切换类型会保留原有素材。公共提示词适用于所有组，公共参考素材、换人和外接锁帧只在 Ref2V 组生效。
+- 使用 `shot_groups` 时按每个积木的接线识别类型。首帧或尾帧优先使用 I2V，参考图、视频、音频或 RefMod 使用 Ref2V，只有提示词时使用 T2V。
+- 通过 API 设置 `segments[].taskType`，取值为 `t2v`、`i2v`、`ref2v` 或 `inherit`。省略时跟随顶部设置。
+
 ## 视频选项与局部重绘
 
-Pro 0.3.7 搭配 Tela v0.5.26。将所需选项通过 `video_options` 串联，最后接入导演台、T2V、I2V 或 Ref2V。
+Pro 0.3.8 搭配 Tela v0.5.26。将所需选项通过 `video_options` 串联，最后接入导演台、T2V、I2V 或 Ref2V。
 
 - **Extend** 接 `source_video` 或 `source_images`（可配 `source_audio`）。不接素材时，在导演台启用衔接并勾选“衔接上一组”。带声锁定至少需要 39 帧，搭配二采请选择 `soft`。
 - **ControlNet** 将 H3 Fun ControlNet-Union 的 pruned 权重放入 `models/model_patches/`，选择对应的 INT8 或 BF16 底模。接 `control_image` 或 `control_video`，关闭二采。
@@ -71,7 +79,7 @@ models/vae/flux2-vae.safetensors
 
 | 节点名 | 作用说明 |
 |---|---|
-| **`Tela Pro Director (多段导演台)`** | 长视频主控台：切换 `ref2v` / `i2v` / `t2v`，内置可视化时间轴（中英文 `ZH/EN` 切换、小数秒数、自定义帧率、每段声音与 `Pins` 开关），也支持接入 `shot_groups` 积木链 |
+| **`Tela Pro Director (多段导演台)`** | 在一条时间轴上混排文生、首尾帧图生和参考生视频，逐段设置类型、时长、声音与衔接，也可接入 `shot_groups` 积木链 |
 | **`Tela Pro Second Pass (二采)`** | 接入导演台 `second_pass`，选择分段采样、放大后细化或原尺寸二采 |
 | **`Tela Pro Extend (音画续写)`** | 用已有视频或上一段的结尾续写，仅输出新增内容 |
 | **`Tela Pro ControlNet (结构控制)`** | 用预处理好的姿态、深度或边缘图控制画面，支持逐帧输入 |
@@ -134,7 +142,7 @@ models/vae/flux2-vae.safetensors
 
 ### 1. 模型与任务控制
 - **`model` / `clip` / `video_vae` / `audio_vae`**：直连 ComfyUI 官方加载器。
-- **`task_type`**（导演台）：`ref2v`（参考生视频）、`i2v`（图生视频/首尾帧过渡）、`t2v`（纯文生视频）。
+- **`task_type`** 是导演台默认类型。每个素材组可选「跟随全局」、`t2v`（文生）、`i2v`（首尾帧）或 `ref2v`（参考生视频）。
 
 ### 2. 尺寸、时长与帧率
 - **`width` / `height`**：输出像素宽高，自动对齐到 32 的倍数。竖屏常用 `480×864`（快测）或 `736×1312`（高清），横屏对调即可。

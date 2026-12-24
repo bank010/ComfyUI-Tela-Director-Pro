@@ -7,20 +7,112 @@ const { runInNewContext } = require("node:vm");
 
 const ui = readFileSync(join(__dirname, "../js/director_pro_ui.js"), "utf8");
 const api = { fetchApi: async () => ({ ok: false }) };
-const { parseState, makeSlot, segmentImages, mediaName, removeRetiredControls, updateRuntimeLabel } = runInNewContext(
-    ui.replace(/^import .*$/gm, "") + "\n({parseState, makeSlot, segmentImages, mediaName, removeRetiredControls, updateRuntimeLabel})",
+const { parseState, makeSlot, segmentImages, mediaName, removeRetiredControls, updateRuntimeLabel,
+    attachDirectorUI, segmentMode } = runInNewContext(
+    ui.replace(/^import .*$/gm, "") + "\n({parseState, makeSlot, segmentImages, mediaName, removeRetiredControls, updateRuntimeLabel, attachDirectorUI, segmentMode})",
     {
         app: { registerExtension() {} },
         api,
+        requestAnimationFrame() {},
+        setTimeout() {},
         document: {
+            getElementById() { return {}; },
             createElement: tag => ({
-                tag, children: [], style: {}, classList: { add() {} },
+                tag, children: [], style: {}, classList: { add() {}, toggle() {} },
+                set innerHTML(value) { this.children = []; },
                 append(...items) { this.children.push(...items); },
                 appendChild(item) { this.children.push(item); },
+                prepend(item) { this.children.unshift(item); },
+                querySelector(selector) { return byClass(this, selector.slice(1))[0]; },
             }),
         },
     },
 );
+
+function byClass(root, name) {
+    return root.children.flatMap(child => {
+        if (!child?.tag) return [];
+        return child.className?.split(" ").includes(name) ? [child] : byClass(child, name);
+    });
+}
+
+test("segment task labels and aliases resolve before the global default", () => {
+    for (const [segment, expected] of [
+        [{ taskType: "t2v — Text to Video" }, "t2v"],
+        [{ task_type: "FL2V · First and Last" }, "i2v"],
+        [{ type: "r2v - 参考生视频" }, "ref2v"],
+        [{ taskKey: "文生视频" }, "t2v"],
+        [{ taskType: "图生视频 I2V" }, "i2v"],
+        [{ taskType: "首尾帧" }, "i2v"],
+        [{ taskType: "参考生视频" }, "ref2v"],
+        [{ taskType: "inherit", type: "r2v" }, "inherit"],
+        [{ type: "input" }, "inherit"],
+        [{}, "inherit"],
+    ]) {
+        assert.equal(segmentMode(segment), expected);
+        for (const mode of ["ref2v", "i2v", "t2v"]) {
+            assert.equal(segmentMode(segment, mode), expected === "inherit" ? mode : expected);
+        }
+    }
+});
+
+test("per-segment selectors survive changes of global type, active group and workflow reload", () => {
+    const global = { name: "task_type", value: "ref2v" };
+    const timeline = { name: "timeline_data", value: JSON.stringify({
+        global: { commonEnabled: true, refs: ["shared.png"], refVideos: ["clip.mp4"] },
+        segments: [
+            { prompt: "Intro", seconds: 1.6 },
+            { prompt: "Close-up", firstFrame: "first.png", lastFrame: "last.png", continuity: false },
+            { prompt: "End", refs: ["end.png"], refVideos: ["clip.mp4"], swapEnabled: true },
+        ],
+    }) };
+    const node = {
+        widgets: [global, timeline],
+        addDOMWidget(name, type, element) { return { element }; },
+    };
+    attachDirectorUI(node);
+    const panel = node._telaProDomWidget.element;
+    const task = () => panel.querySelector(".tp-task-type");
+    const slots = () => byClass(panel.querySelector(".tp-card"), "tp-slot").length;
+    const select = i => byClass(panel, "tp-seg-block")[i].onclick();
+    const choose = value => { const el = task(); el.value = value; el.onchange(); };
+    const captions = () => byClass(panel, "tp-seg-block-sub").map(el => el.textContent);
+    assert.equal(task().value, "inherit");
+    select(1);
+    choose("i2v");
+    assert.equal(slots(), 2);
+    select(2);
+    choose("ref2v");
+    assert.equal(slots(), 9);
+    global.value = "t2v";
+    global.callback();
+    assert.equal(task().value, "ref2v");
+    assert.deepEqual(captions(), ["T2V · Intro", "I2V · FF · LF", "Ref2V · P2 V1 A0 · Swap"]);
+    select(0);
+    assert.equal(slots(), 0);
+    assert.equal(byClass(panel.querySelector(".tp-common-box"), "tp-slot").length, 3);
+    assert.match(panel.querySelector(".tp-badge").textContent, /混合模式/);
+    choose("t2v");
+    select(1);
+    choose("t2v");
+    assert.equal(slots(), 0);
+    choose("i2v");
+    global.value = "ref2v";
+    global.callback();
+    node._telaProReload();
+    assert.equal(task().value, "i2v");
+    assert.equal(slots(), 2);
+    const saved = JSON.parse(timeline.value);
+    assert.deepEqual(saved.segments.map(s => s.taskType), ["t2v", "i2v", "ref2v"]);
+    assert.equal(saved.segments[1].firstFrame, "first.png");
+    assert.equal(saved.segments[1].lastFrame, "last.png");
+    assert.equal(saved.segments[1].continuity, false);
+    assert.deepEqual(saved.segments[2].refs, ["end.png"]);
+    assert.deepEqual(saved.global.refs, ["shared.png"]);
+    choose("inherit");
+    assert.equal(slots(), 9);
+    assert.equal(JSON.parse(timeline.value).segments[1].taskType, "inherit");
+});
 
 test("runtime label tracks the installed Tela release independently of its ABI", async () => {
     const label = {};

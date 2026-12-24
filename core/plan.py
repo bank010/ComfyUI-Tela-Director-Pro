@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import json
 import math
+import re
 from pathlib import Path
 
 from .refmods import RefMod
@@ -222,13 +223,17 @@ def _frame_count_from_dict(item: dict, fps: float) -> int:
     raise ValueError("分段条目缺少 seconds / durationSec / frames / frameCount / length。")
 
 
-def _normalize_task_type(val: str) -> str:
+def _normalize_task_type(val: str, fallback: str = "ref2v") -> str:
+    """Read a short task key or a Director combo label, never an unrelated media type."""
     low = str(val or "").strip().lower()
-    if "t2v" in low or "文生" in low:
+    key = re.split(r"[\s·—–,\-]", low, maxsplit=1)[0]
+    if key == "t2v" or low.startswith("文生"):
         return "t2v"
-    if "i2v" in low or "fl2v" in low or "图生" in low or "首尾" in low:
+    if key in ("i2v", "fl2v") or low.startswith(("图生", "首尾")):
         return "i2v"
-    return "ref2v"
+    if key in ("ref2v", "r2v") or low.startswith("参考"):
+        return "ref2v"
+    return fallback
 
 
 def parse_timeline_data(
@@ -262,7 +267,7 @@ def parse_timeline_data(
     eff_h = snap_canvas(int(out_block.get("height") or data.get("height") or height))
     eff_ref_max = snap_canvas(int(out_block.get("longEdge") or data.get("refMaxSize") or ref_max_size))
     eff_fps = float(frame_rate or data.get("frameRate") or FPS)
-    eff_task = _normalize_task_type(task_type)
+    default_task = _normalize_task_type(task_type)
 
     layout = TimelineLayout(
         width=eff_w,
@@ -294,22 +299,28 @@ def parse_timeline_data(
     for seg in raw_segs:
         if seg.get("enabled") is False:
             continue
+        override = seg.get("taskType") or seg.get("task_type") or seg.get("type") or seg.get("taskKey")
+        task = _normalize_task_type(override, default_task)
+        is_ref = task == "ref2v"
         fcount = _frame_count_from_dict(seg, eff_fps)
-        seg_imgs = _collect_names(seg.get("refs"), MAX_REF_IMAGES)
-        seg_vids = _collect_names(seg.get("refVideos"), MAX_REF_VIDEOS)
-        seg_auds = _collect_names(seg.get("refAudios"), MAX_REF_AUDIOS)
-
-        merged_imgs = tuple(dict.fromkeys([*common_imgs, *seg_imgs]))[:MAX_REF_IMAGES]
-        merged_vids = tuple(dict.fromkeys([*seg_vids, *common_vids]))[:MAX_REF_VIDEOS]
-        merged_auds = tuple(dict.fromkeys([*seg_auds, *common_auds]))[:MAX_REF_AUDIOS]
+        # An editor can retain inactive media when switching modes. Only the
+        # selected mode should load files or contribute reference conditions.
+        merged_imgs = merged_vids = merged_auds = ()
+        if is_ref:
+            seg_imgs = _collect_names(seg.get("refs"), MAX_REF_IMAGES)
+            seg_vids = _collect_names(seg.get("refVideos"), MAX_REF_VIDEOS)
+            seg_auds = _collect_names(seg.get("refAudios"), MAX_REF_AUDIOS)
+            merged_imgs = tuple(dict.fromkeys([*common_imgs, *seg_imgs]))[:MAX_REF_IMAGES]
+            merged_vids = tuple(dict.fromkeys([*seg_vids, *common_vids]))[:MAX_REF_VIDEOS]
+            merged_auds = tuple(dict.fromkeys([*seg_auds, *common_auds]))[:MAX_REF_AUDIOS]
         prompt = _merge_prompt(common_prompt, str(seg.get("prompt") or ""), global_prompt)
         offset = int(seg.get("sourceOffset") if seg.get("sourceOffset") is not None else cursor)
         # Only the external Frame Pins node can pin ordinary reference pictures.
         # Keep the legacy per-segment text and threshold for explicit character swaps.
-        seg_swap = bool(default_swap_enabled)
+        seg_swap = is_ref and bool(default_swap_enabled)
         raw_pins = default_pins or ""
         seg_ku = float(default_keyframe_until)
-        if not override_swap_from_external:
+        if is_ref and not override_swap_from_external:
             seg_swap = bool(seg.get("swapEnabled", default_swap_enabled))
             if seg_swap and seg.get("pins") not in (None, ""):
                 raw_pins = seg["pins"]
@@ -318,6 +329,8 @@ def parse_timeline_data(
         seg_audio = str(seg.get("audioMode") or seg.get("audio_mode") or default_audio_mode).strip().lower()
         if seg_audio not in ("generate", "forced", "none"):
             seg_audio = default_audio_mode
+        if not is_ref and seg_audio == "forced":
+            seg_audio = "generate"
 
         shots.append(ShotSpec(
             index=len(shots) + 1,
@@ -325,17 +338,17 @@ def parse_timeline_data(
             negative_prompt=str(seg.get("negativePrompt") or ""),
             frames=fcount,
             continuity=bool(seg.get("continuityFromPrev", seg.get("continuity", True))),
-            task_type=eff_task,
+            task_type=task,
             swap_enabled=seg_swap,
             pins=str(raw_pins).strip() if seg_swap else "",
-            frame_pins=default_frame_pins,
+            frame_pins=default_frame_pins if is_ref else (),
             keyframe_until=seg_ku,
             audio_mode=seg_audio,
             image_files=merged_imgs,
             video_files=merged_vids,
             audio_files=merged_auds,
-            first_frame_file=_media_name(seg.get("firstFrame")),
-            last_frame_file=_media_name(seg.get("lastFrame")),
+            first_frame_file=_media_name(seg.get("firstFrame")) if task == "i2v" else "",
+            last_frame_file=_media_name(seg.get("lastFrame")) if task == "i2v" else "",
             source_offset=offset,
         ))
         cursor += fcount
