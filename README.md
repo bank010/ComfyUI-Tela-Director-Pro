@@ -2,6 +2,20 @@
 
 **Pro 0.3.10** 对接 [Tela v0.6.2](https://github.com/sfumato-ai/tela/releases/tag/v0.6.2)。支持 MiniMax-H3 视频和图像、Viggle Remake 人物替换、Ideogram 4.6 图像生成与编辑。无需安装其他 Tela 插件。
 
+## Pro 0.3.10 更新内容
+
+从 Tela v0.5.26 升至 v0.6.2，ABI 仍为 v5。引擎会根据可用显存调整 VAE 解码预算，并修复了多路引导可能卡死、长视频分块输出帧数异常和图片二采参考图处理问题。详见官方发布记录 [v0.6.0](https://github.com/sfumato-ai/tela/releases/tag/v0.6.0)、[v0.6.1](https://github.com/sfumato-ai/tela/releases/tag/v0.6.1) 和 [v0.6.2](https://github.com/sfumato-ai/tela/releases/tag/v0.6.2)。
+
+原工作流可沿用原设置，导演台没有新增控件。
+
+| 功能 | 变化与用法 |
+| --- | --- |
+| 多段音画续写 | 在 **Extend** 选 `latent`，直接复用上一段片尾的音画潜变量，省去重新编码。若上段已裁掉重叠帧和补帧，会自动改用实际片尾衔接，并在报告中注明。 |
+| 续写引导加噪 | **Extend** 的 `locked` 和 `latent` 模式支持 `prefix_noise_aug`。默认 `0` 关闭，可从 `0.05` 试起。只对引导加噪，保留原片尾。 |
+| 二采预热 | **Second Pass** 的 `spark_warmup` 只影响第二阶段。默认 `-1` 沿用引擎设置，`0` 关闭预热，`0.25` 表示前 25% 的二采步数使用密集注意力。 |
+| 参考视频 | 导演台按时间戳读取可变帧率视频文件，同步裁切音轨。固定帧率素材沿用原有取帧方式。 |
+| ControlNet | 支持不同 AdaLN 秩的 H3 权重。ControlNet 与底模的秩需一致。 |
+
 ## 已有用户如何升级
 
 1. 更新插件文件，保留原来的 `.runtime/` 目录。重启 ComfyUI 并刷新浏览器。
@@ -20,7 +34,6 @@
 - 第二组起可单独勾选**衔接上一组**。导演台的全局衔接方式需选择“上一段末帧”或“上一段尾部引导”。取消勾选后可独立生成该组。
 - **视频导出** 导演台按顺序合并所有启用的素材组。接上 `CreateVideo → SaveVideo` 后，每次生成保存一个完整视频。
 - **[可选视频节点](docs/guide.md#视频选项与局部重绘)** 音画续写、ControlNet、实时预览和负面提示词可按需串联，接到导演台的 `video_options`。局部重绘单独接在 `images` 输出端。
-- **Tela 0.6 新选项** 在 Extend 节点选 `latent`，可直接复用上一段的音画潜变量。二采节点的 `spark_warmup` 可单独调整第二阶段的预热比例。原工作流不用改。
 
 ### 可选二采
 
