@@ -1,5 +1,6 @@
 """Exercise native continuation, video options and output trimming at the worker boundary."""
 
+from dataclasses import replace
 from pathlib import Path
 import sys
 import tempfile
@@ -36,6 +37,7 @@ class VideoOptionsTest(unittest.TestCase):
         (tok / "vocab.json").touch()
         self.requests = []
         self.frames = []
+        self.latent_tails = []
         self.shots = [ShotSpec(i, "boat", "keep" if i == 1 else "", f, i == 2, "ref2v")
                       for i, f in enumerate([39, 56, 5], 1)]
         self.layout = TimelineLayout(32, 32, 32, 24., True, 22, "tail_guide")
@@ -54,11 +56,25 @@ class VideoOptionsTest(unittest.TestCase):
         engine = manifest["engine"]
         for seg in manifest["segments"]:
             self.requests.append((seg, _build_options(engine, seg)))
+            for opt in seg.get("extra_options", []):
+                if opt.startswith("extend=") and ".safetensors:" in opt:
+                    from safetensors import safe_open
+
+                    file = opt.removeprefix("extend=").split(".safetensors:")[0] + ".safetensors"
+                    with safe_open(file, framework="pt", device="cpu") as f:
+                        self.assertEqual(f.metadata(), {"format": "tela_av_latent_v1", "family": "h3"})
+                        self.latent_tails.append({k: f.get_tensor(k).clone() for k in f.keys()})
             n = seg["frames"]
+            ticks = 2 + (n - 5) // 17 * 5
+            extra = {}
+            if engine.get("capture_audio_latent"):
+                at = round(n * 40 / 24)
+                extra["audio_latent"] = np.broadcast_to(np.arange(at, dtype=np.float32), (32, 2, at))
             # Use one sample per frame so we can check both overlap boundaries exactly.
             np.savez(seg["output_npz"], frames=np.broadcast_to(np.arange(n, dtype=np.uint8)[:, None, None, None],
                      (n, 32, 32, 3)), audio=np.arange(n, dtype=np.float32)[:, None], audio_rate=24,
-                     latent=np.zeros((24, 2 + (n - 5) // 17 * 5, 2, 2), dtype=np.float32),
+                     latent=np.broadcast_to(np.arange(ticks, dtype=np.float32)[None, :, None, None], (24, ticks, 2, 2)),
+                     **extra,
                      sample_ms=1, decode_ms=1, peak_bytes=0)
         return []
 
@@ -119,3 +135,44 @@ class VideoOptionsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "INT8"):
             self.execute({"controlnet": object()}, quant=("dit=w4a8",))
         self.assertEqual(TelaProExtend().build(mode="off"), ({},))
+
+    @patch.object(runner, "probe_abi_and_version", return_value=("0.6.2", 5))
+    def test_audio_video_latent_tail_and_trimmed_fallback(self, _probe):
+        opts, = TelaProExtend().build(mode="latent", carry_frames=39, prefix_noise_aug=0.05)
+        shots = [replace(self.shots[0], frames=90), self.shots[1], replace(self.shots[2], continuity=True)]
+        frames, _, _, _, count, report = self.execute(opts, shots=shots)
+        self.assertEqual((len(frames), count), (151, 151))
+        tail, = self.latent_tails
+        self.assertEqual(tail["video"].shape, (24, 12, 2, 2))
+        self.assertEqual(tail["video"][0, :, 0, 0].tolist(), list(range(15, 27)))
+        self.assertEqual(tail["audio"].shape, (32, 2, 65))
+        self.assertEqual(tail["audio"][0, 0].tolist(), list(range(85, 150)))
+        self.assertNotIn("prefix-noise-aug=0.05", self.requests[0][1])
+        self.assertIn("prefix-noise-aug=0.05", self.requests[1][1])
+        self.assertTrue(any(o.endswith(".safetensors:39") for o in self.requests[1][1]))
+        self.assertTrue(any(o.endswith(".mkv:39") for o in self.requests[2][1]))
+        self.assertIn("上段已裁切", report)
+        self.assertEqual(len(self.frames), 1)
+
+    @patch.object(runner, "probe_abi_and_version", return_value=("0.6.0", 5))
+    def test_video_only_latent_context(self, _probe):
+        opts, = TelaProExtend().build(mode="latent", carry_frames=22, include_audio=False)
+        self.execute(opts)
+        self.assertEqual(list(self.latent_tails[0]), ["video"])
+        self.assertEqual(self.latent_tails[0]["video"].shape[1], 7)
+        self.assertTrue(any(o.endswith(".safetensors:22:no-audio") for o in self.requests[1][1]))
+        self.assertEqual(self.frames, [])
+        self.assertFalse(any(o.startswith("prefix-noise-aug") for _, opts in self.requests for o in opts))
+
+    def test_latent_and_noise_require_new_runtime_before_render(self):
+        for kwargs in ({"mode": "latent"}, {"prefix_noise_aug": 0.1}):
+            opts, = TelaProExtend().build(**kwargs)
+            with patch.object(runner, "probe_abi_and_version", return_value=("0.5.26", 5)):
+                with self.assertRaisesRegex(RuntimeError, "0.6.0"):
+                    self.execute(opts)
+        self.assertEqual(self.requests, [])
+        for aug in (-0.1, 0.51, float("nan")):
+            with self.assertRaisesRegex(ValueError, "prefix_noise_aug"):
+                TelaProExtend().build(prefix_noise_aug=aug)
+        with self.assertRaisesRegex(ValueError, "soft"):
+            TelaProExtend().build(mode="soft", prefix_noise_aug=0.05)

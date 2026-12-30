@@ -23,6 +23,7 @@ except ModuleNotFoundError:
 else:
     from tela_control_test.core.plan import ShotSpec
     from tela_control_test.nodes.controlnet import TelaProControlNet
+    from tela_control_test.runtime import installer
 
 
 @unittest.skipIf(torch is None, "requires ComfyUI torch and safetensors")
@@ -72,6 +73,36 @@ class TestControlNet(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "一个 ControlNet"):
             self.node.build(self.model.name, control_image=self.image, video_options=out)
         self.assertEqual(self.node.build("missing", strength=0, video_options=before), (before,))
+
+    def test_dynamic_rank_checks_runtime_only_before_decoding(self):
+        self.header["control_blocks.0.adaln_proj.linear.weight"] = torch.zeros(1, 16)
+        save_file(self.header, str(self.model), metadata={"minimax_h3_fun_controlnet": "adaln_basis"})
+        video = Mock()
+        video.get_components.return_value = types.SimpleNamespace(images=self.image, frame_rate=24, audio=None)
+        with patch.object(installer, "find_executable", return_value=Path("tela")) as find, \
+                patch.object(installer, "probe_abi_and_version") as probe:
+            cfg, = self.node.build(self.model.name, control_video=video)
+            spec = cfg["controlnet"]
+            self.assertEqual(spec.adaln_rank, 16)
+            find.assert_not_called()
+            probe.assert_not_called()
+            for version in ("0.5.26", "0.6.1", "unknown"):
+                probe.return_value = (version, 5)
+                with self.subTest(version=version), self.assertRaisesRegex(RuntimeError, "16.*0.6.2"):
+                    spec.prepare_writer(self.root, self.shots)
+            video.get_components.assert_not_called()
+            probe.return_value = ("0.6.2", 5)
+            writer = spec.prepare_writer(self.root, self.shots)
+            self.assertEqual(writer(self.shots[0])[0], f"controlnet={self.model}:1:0:1")
+            video.get_components.assert_called_once()
+
+    def test_unpruned_and_invalid_rank_are_rejected(self):
+        for shape in ((1,), (1, 0), (1, 2688), (1, 2700), (1, 8, 1)):
+            with self.subTest(shape=shape):
+                self.header["control_blocks.0.adaln_proj.linear.weight"] = torch.zeros(shape)
+                save_file(self.header, str(self.model))
+                with self.assertRaisesRegex(ValueError, "pruned"):
+                    self.node.build(self.model.name, control_image=self.image)
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "needs FFmpeg")
     def test_video_and_image_batch_do_not_restart_each_shot(self):

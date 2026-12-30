@@ -13,6 +13,11 @@ from .video_options import VIDEO_OPTIONS, _VideoOption
 from ..core.plan import FPS, ShotSpec
 from ..io_lib import media_io
 from ..io_lib.paths import combo_options, resolve_model_path
+from ..runtime import installer
+
+
+# Tela's H3 adaln_prune.h defines the unpruned width as hidden / 2.
+_H3_TIME_OUT_DIM = 5376 // 2
 
 
 @dataclass(frozen=True)
@@ -22,9 +27,17 @@ class ControlNetSpec:
     start: float
     end: float
     source: object
+    adaln_rank: int = 8
 
     def prepare_writer(self, work_dir: Path, shots: list[ShotSpec]) -> Callable[[ShotSpec, int], tuple[str, str]]:
         """Decode once. Call the writer once per enabled shot, in output order."""
+        if self.adaln_rank != 8:
+            version, _ = installer.probe_abi_and_version(installer.find_executable())
+            if version == "unknown" or tuple(map(int, version.split("."))) < (0, 6, 2):
+                raise RuntimeError(
+                    f"ControlNet 的 AdaLN 秩为 {self.adaln_rank}，需要 Tela v0.6.2 或更高版本"
+                    f"（当前 {version}）。请升级运行时并使用相同 AdaLN 秩的 H3 底模。"
+                )
         frames, _ = media_io.extract_video_components(
             self.source, target_fps=FPS, max_frames=sum(shot.frames for shot in shots),
         )
@@ -58,7 +71,7 @@ class ControlNetSpec:
         return write_control
 
 
-def _check_checkpoint(path: Path) -> None:
+def _check_checkpoint(path: Path) -> int:
     # model_patches also contains unrelated adapters. Read only the header and
     # leave block layout and the matching DiT's AdaLN table to Tela's own probe.
     from safetensors import safe_open
@@ -68,8 +81,10 @@ def _check_checkpoint(path: Path) -> None:
         if not {"control_proj_in.weight", "control_blocks.0.after_proj.weight", adaln}.issubset(weights.keys()):
             raise ValueError(f"{path.name} 不是 MiniMax-H3 Fun ControlNet-Union 权重。")
         form = (weights.metadata() or {}).get("minimax_h3_fun_controlnet")
-        if (form and form != "adaln_basis") or weights.get_slice(adaln).get_shape()[1:] != [8]:
+        shape = weights.get_slice(adaln).get_shape()
+        if (form and form != "adaln_basis") or len(shape) != 2 or not 1 <= shape[1] < _H3_TIME_OUT_DIM:
             raise ValueError("ControlNet 需要与 H3 底模匹配的 pruned 权重（adaln_basis）。")
+        return shape[1]
 
 
 class TelaProControlNet(_VideoOption):
@@ -118,7 +133,7 @@ class TelaProControlNet(_VideoOption):
         if (control_image is None) == (control_video is None):
             raise ValueError("ControlNet 需要接入 control_image 或 control_video 其中一项。")
         path = resolve_model_path("model_patches", controlnet)
-        _check_checkpoint(path)
+        rank = _check_checkpoint(path)
         source = control_video if control_video is not None else control_image
-        options["controlnet"] = ControlNetSpec(path, strength, start, end, source)
+        options["controlnet"] = ControlNetSpec(path, strength, start, end, source, rank)
         return (options,)

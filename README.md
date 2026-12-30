@@ -1,18 +1,18 @@
 # ComfyUI-Tela-Director-Pro
 
-**Pro 0.3.9** 对接 [Tela v0.5.26](https://github.com/sfumato-ai/tela/releases/tag/v0.5.26)。支持 MiniMax-H3 视频和图像、Viggle Remake 人物替换、Ideogram 4.6 图像生成与编辑。无需安装其他 Tela 插件。
+**Pro 0.3.10** 对接 [Tela v0.6.2](https://github.com/sfumato-ai/tela/releases/tag/v0.6.2)。支持 MiniMax-H3 视频和图像、Viggle Remake 人物替换、Ideogram 4.6 图像生成与编辑。无需安装其他 Tela 插件。
 
 ## 已有用户如何升级
 
 1. 更新插件文件，保留原来的 `.runtime/` 目录。重启 ComfyUI 并刷新浏览器。
-2. 单独运行 **Tela Pro Check Runtime**。将 `auto_install` 和 `upgrade` 设为 `true`，`version` 填 `v0.5.26`，`cuda_variant` 保持 `auto`。
-3. 确认输出含 `Tela v0.5.26`、`ABI v5` 和正确的显卡名，再关掉 `upgrade`。已有可用运行时时，默认的 `latest` 不会每次执行都联网。要切回旧版，可指定原版本号再运行一次。
+2. 单独运行 **Tela Pro Check Runtime**。将 `auto_install` 和 `upgrade` 设为 `true`，`version` 填 `v0.6.2`，`cuda_variant` 保持 `auto`。
+3. 确认输出含 `Tela v0.6.2`、`ABI v5` 和正确的显卡名，再关掉 `upgrade`。已有可用运行时时，默认的 `latest` 不会每次执行都联网。要切回旧版，可指定原版本号再运行一次。
 
 插件识别 Linux 的 `libtela.so` 和 Windows 的 `tela.dll`，也支持旧版 `libh3.so`、`h3.dll` 和 ABI v4/v5。旧工作流可沿用原配置。多路独立参考音频需要 ABI v5。旧运行时即使 ABI 相同，也不一定支持新功能。
 
-## 0.3.9 多段导演台
+## 0.3.10 多段导演台
 
-打开 **Tela Pro Director (多段导演台)**。左上角显示插件版本 **Pro 0.3.9**，右下角显示当前引擎版本（如 **Tela v0.5.26**），悬停可查看 ABI。如果显示旧界面，请在重启 ComfyUI 后强制刷新页面。要直接使用时间轴，请断开 `shot_groups`，已连接的分段积木仍然优先。
+打开 **Tela Pro Director (多段导演台)**。左上角显示插件版本 **Pro 0.3.10**，右下角显示当前引擎版本（如 **Tela v0.6.2**），悬停可查看 ABI。如果显示旧界面，请在重启 ComfyUI 后强制刷新页面。要直接使用时间轴，请断开 `shot_groups`，已连接的分段积木仍然优先。
 
 - **分段类型** 点击时间轴里的素材组，在「类型」中选择文生视频、图生视频或参考生视频。新增组沿用当前组的类型，之后可单独修改。各段共用模型，混排时推荐使用 Ref2VA。
 - **旧工作流** 兼容以对象保存的图片、视频和音频。重新载入时按上传路径显示素材，保留各组的提示词、时长和图片顺序。
@@ -20,6 +20,7 @@
 - 第二组起可单独勾选**衔接上一组**。导演台的全局衔接方式需选择“上一段末帧”或“上一段尾部引导”。取消勾选后可独立生成该组。
 - **视频导出** 导演台按顺序合并所有启用的素材组。接上 `CreateVideo → SaveVideo` 后，每次生成保存一个完整视频。
 - **[可选视频节点](docs/guide.md#视频选项与局部重绘)** 音画续写、ControlNet、实时预览和负面提示词可按需串联，接到导演台的 `video_options`。局部重绘单独接在 `images` 输出端。
+- **Tela 0.6 新选项** 在 Extend 节点选 `latent`，可直接复用上一段的音画潜变量。二采节点的 `spark_warmup` 可单独调整第二阶段的预热比例。原工作流不用改。
 
 ### 可选二采
 
@@ -34,7 +35,7 @@
 
 ### 通过独立节点复用预编码素材
 
-1. 将 [Tela RefMod](https://github.com/sfumato-ai/tela/blob/v0.5.26/docs/cli.md#reusable-latent-modules-tela-refmod--refmod) 预编码的图片、视频或声音文件放到 `ComfyUI/models/refmods/`，刷新模型列表。支持单份和组合包格式的 `.safetensors`。普通图片和视频仍接原有输入。
+1. 将 [Tela RefMod](https://github.com/sfumato-ai/tela/blob/v0.6.2/docs/cli.md#reusable-latent-modules-tela-refmod--refmod) 预编码的图片、视频或声音文件放到 `ComfyUI/models/refmods/`，刷新模型列表。支持单份和组合包格式的 `.safetensors`。普通图片和视频仍接原有输入。
 2. 在 **Tela Pro RefMod** 中选文件。强度 `strength` 范围为 0–1，0 跳过该文件。`copies` 默认为 1，最多 10。更多副本会增加上下文和显存开销。多个文件可串接到下一个 RefMod 的 `previous`。选用 [MiniMaxH3Mod](https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod) 时，可将加载器的 `mods` 接入同名输入，沿用已选择的成员、强度和副本数。
 3. 将 `refmods` 接到 **Ref2V** 或 **Shot Group**，仅作用于当前片段。相同素材重复连接会叠加。导演台任务选择 `ref2v`。Viggle Remake 可用视觉 RefMod 搭配一路引导视频。静音时引擎忽略声音参考。
 
@@ -80,7 +81,7 @@ models/vae/flux2-vae.safetensors
 
 默认使用 12 步 Euler。宽高都为 0 时，文生图输出 1024×1024，编辑时按画布或首张参考图确定尺寸。参考图编辑可用 `snapback=on` 保持背景。局部重绘接入 `canvas_image` 和 `mask`，白色区域重绘。图片 FaceFix 也需同时接入这两项。
 
-更多模型限制见 [Tela v0.5.26 官方参数说明](https://github.com/sfumato-ai/tela/blob/v0.5.26/docs/cli.md)。
+更多模型限制见 [Tela v0.6.2 官方参数说明](https://github.com/sfumato-ai/tela/blob/v0.6.2/docs/cli.md)。
 
 ---
 
@@ -211,7 +212,7 @@ python -m pip install -r ComfyUI-Tela-Director-Pro/requirements.txt
 官方二进制包支持 Windows / Linux x86_64 和 NVIDIA GPU。驱动支持 CUDA 13.0 及以上时自动选择 `cu134`，CUDA 12.8 环境选 `cu128`。也可用 `TELA_CUDA` 指定。macOS 可用于编辑工作流和运行 CPU 测试，无法运行官方 CUDA 推理包。
 
 - 在线安装会下载官方归档并校验 `SHA256SUMS.txt`，再激活新目录。旧版本留在 `.runtime/` 下。
-- 离线安装时，将对应系统和 CUDA 版本的 [官方归档](https://github.com/sfumato-ai/tela/releases/tag/v0.5.26) 放到插件根目录，保留官方文件名，重启 ComfyUI。离线包请自行核验来源和校验和，保持 `upgrade=false`。
+- 离线安装时，将对应系统和 CUDA 版本的 [官方归档](https://github.com/sfumato-ai/tela/releases/tag/v0.6.2) 放到插件根目录，保留官方文件名，重启 ComfyUI。离线包请自行核验来源和校验和，保持 `upgrade=false`。
 - 若设置了 `TELA_EXECUTABLE`，插件始终使用其指定的可执行文件。升级时请更新该路径或取消该环境变量。
 - 首尾帧、画布和遮罩编辑需要 FFmpeg 及 ffprobe。Windows 请安装完整工具并添加到 PATH，也可将 `TELA_FFMPEG` 和 `TELA_FFPROBE` 分别设为可执行文件绝对路径。
 

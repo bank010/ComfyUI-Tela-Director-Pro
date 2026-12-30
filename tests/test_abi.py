@@ -39,6 +39,83 @@ ENGINE = dict(checkpoint="model", text_encoder="text", tokenizer="tok", vram_bud
 
 
 class TestABI(unittest.TestCase):
+    def test_capture_audio_latent_is_opt_in_and_precedes_vram_release(self):
+        fake = _library("tela_", 5)
+        fake.tela_open_ex.return_value = 7
+        pixels = (c.c_uint8 * 3)(10, 20, 30)
+        samples = np.arange(192, dtype=np.float32).reshape(32, 2, 3)
+
+        def render(engine, inputs, outputs):
+            out = c.cast(outputs, c.POINTER(c_abi.Outputs)).contents
+            out.frames = pixels
+            out.frame_count = out.width = out.height = 1
+            return 0
+
+        def query(engine, data, count, dims, rank):
+            self.assertEqual(engine, 7)
+            c.cast(data, c.POINTER(c.POINTER(c.c_float)))[0] = samples.ctypes.data_as(c.POINTER(c.c_float))
+            c.cast(count, c.POINTER(c.c_size_t))[0] = samples.size
+            dims[:3] = samples.shape
+            c.cast(rank, c.POINTER(c.c_int))[0] = 3
+            return 0
+
+        fake.tela_render.side_effect = render
+        fake.tela_get_audio_latent = Mock(side_effect=query)
+        fake.tela_free_vram.side_effect = lambda engine: samples.fill(0)
+        with TemporaryDirectory() as tmp, patch.object(c, "CDLL", return_value=fake):
+            manifest = Path(tmp) / "job.json"
+            paths = [Path(tmp) / f"out-{i}.npz" for i in range(2)]
+            segments = [dict(prompt="test", width=32, height=32, frames=5, seed=1, output_npz=str(p)) for p in paths]
+            job = dict(library="mock", engine=ENGINE, segments=segments[:1])
+            manifest.write_text(json.dumps(job))
+            worker._run_job(manifest)
+            fake.tela_get_audio_latent.assert_not_called()
+            with np.load(paths[0]) as result:
+                self.assertNotIn("audio_latent", result)
+            job.update(engine=dict(ENGINE, capture_audio_latent=True), clear_vram_between_segments=True, segments=segments)
+            manifest.write_text(json.dumps(job))
+            worker._run_job(manifest)
+            self.assertEqual(fake.tela_get_audio_latent.call_count, 2)
+            self.assertEqual(fake.tela_get_audio_latent.argtypes, [
+                c.c_void_p, c.POINTER(c.POINTER(c.c_float)), c.POINTER(c.c_size_t),
+                c.POINTER(c.c_int), c.POINTER(c.c_int),
+            ])
+            with np.load(paths[0]) as first, np.load(paths[1]) as second:
+                self.assertEqual(first["audio_latent"].dtype, np.float32)
+                np.testing.assert_array_equal(first["audio_latent"], np.arange(192).reshape(32, 2, 3))
+                np.testing.assert_array_equal(second["audio_latent"], np.zeros((32, 2, 3)))
+
+    def test_audio_latent_absent_invalid_and_native_error(self):
+        fake = _library("tela_", 5)
+        with patch.object(c, "CDLL", return_value=fake):
+            fake, *_ = c_abi.load_h3_library(ROOT / "engine")
+        self.assertIsNone(worker._audio_latent(fake, 7))
+        fake.tela_get_audio_latent = Mock(return_value=0)
+        self.assertIsNone(worker._audio_latent(fake, 7))  # null pointer, zero count and rank
+        fake.tela_get_audio_latent.return_value = 1
+        fake.tela_error.return_value = b"native failure"
+        with self.assertRaisesRegex(RuntimeError, "get_audio_latent.*native failure"):
+            worker._audio_latent(fake, 7)
+        fake.tela_error.assert_called_once_with(None)
+        samples = (c.c_float * 64)(float("nan"))
+        for present, n, shape, ndim in (
+            (False, 64, (32, 2, 1), 3), (True, 63, (32, 2, 1), 3),
+            (True, 64, (32, 2, 1), 4), (True, 64, (2, 32, 1), 3),
+            (True, 0, (32, 2, 0), 3), (True, 64, (32, 2, 1), 3),
+        ):
+            def query(engine, data, count, dims, rank):
+                if present:
+                    c.cast(data, c.POINTER(c.POINTER(c.c_float)))[0] = samples
+                c.cast(count, c.POINTER(c.c_size_t))[0] = n
+                dims[:3] = shape
+                c.cast(rank, c.POINTER(c.c_int))[0] = ndim
+                return 0
+
+            fake.tela_get_audio_latent.side_effect = query
+            with self.subTest(present=present, n=n, shape=shape, ndim=ndim):
+                with self.assertRaisesRegex(RuntimeError, "audio latent"):
+                    worker._audio_latent(fake, 7)
+
     def test_optional_progress_pass_abi(self):
         fake = _library("tela_", 5)
         with patch.object(c, "CDLL", return_value=fake):

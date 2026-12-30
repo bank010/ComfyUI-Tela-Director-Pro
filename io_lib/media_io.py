@@ -238,54 +238,129 @@ def slice_audio_for_frames(audio: dict | None, start_frame: int, num_frames: int
     return {"waveform": sliced, "sample_rate": sr}
 
 
-def load_video_file_resampled(path: Path, target_fps: float = 24.0,
-                              max_frames: int | None = None,
-                              start_frame: int = 0) -> tuple[torch.Tensor, dict | None]:
+def _cfr_indices(count, source_fps, target_fps, start, limit):
+    # Retain the endpoint-inclusive sampling used by older workflows.
+    total = count
+    if count > 1 and abs(source_fps - target_fps) > 0.05:
+        total = max(1, round(count / source_fps * target_fps))
+    stop = total if limit is None else min(total, start + limit)
+    scale = (count - 1) / (total - 1) if total > 1 else 0
+    return np.rint(np.arange(start, stop) * scale).astype(np.int64)
+
+
+def _video_indices(stream, packets, fps, start, limit):
+    # Inspect packet timing without decoding or retaining compressed frames.
+    # B-frames can arrive out of presentation order.
+    from array import array
+
+    tick = float(stream.time_base)
+    src_fps = float(stream.average_rate or stream.guessed_rate or fps)
+    times = array("q")
+    last_pts = last_duration = None
+    # A different CFR needs the full frame count for the old endpoint grid.
+    # On the native frame clock stop demuxing once even DTS is past the cut.
+    cutoff = None
+    if limit is not None and abs(src_fps - fps) <= 0.05:
+        cutoff = (start + limit + 1) / (fps * tick)
+    for packet in packets:
+        if not packet.size:
+            continue
+        if packet.pts is None:
+            raise ValueError("no video timestamps")
+        times.append(packet.pts)
+        if last_pts is None or packet.pts > last_pts:
+            last_pts, last_duration = packet.pts, packet.duration
+        if cutoff is not None and packet.dts is not None and packet.dts - times[0] > cutoff:
+            break
+    if not times:
+        raise ValueError("no video packets")
+    pts = np.frombuffer(times, dtype=np.int64)
+    pts.sort()
+    pts -= pts[0]
+    expected = np.arange(len(pts)) / (src_fps * tick)
+    if len(pts) == 1 or np.all(np.abs(pts - expected) < 1):
+        return _cfr_indices(len(pts), src_fps, fps, start, limit)
+    duration = pts[-1] * tick + (last_duration * tick if last_duration else 1 / src_fps)
+    total = max(1, round(duration * fps))
+    stop = total if limit is None else min(total, start + limit)
+    # The currently displayed frame remains in force until the next PTS.
+    targets = np.arange(start, stop) / (fps * tick)
+    tolerance = min(0.5, 0.05 / (fps * tick))  # account for timestamp rounding, e.g. 42 ms at 24 fps
+    return np.searchsorted(pts, targets + tolerance, side="right") - 1
+
+
+def _selected_rgb(frames, indices, rgb, width, height):
+    if not len(indices):
+        return np.empty((0, height, width, 3), dtype=np.uint8)
+    selected = []
+    for i, frame in enumerate(frames):
+        if i != indices[len(selected)]:
+            continue
+        pixels = rgb(frame)
+        while len(selected) < len(indices) and indices[len(selected)] == i:
+            selected.append(pixels)
+        if len(selected) == len(indices):
+            break
+    if len(selected) != len(indices):
+        raise ValueError("incomplete video timestamps")
+    return np.stack(selected)
+
+
+def _opencv_resampled(path, fps, start, limit):
     import cv2
 
     cap = cv2.VideoCapture(str(path))
-    if not cap.isOpened():
-        raise RuntimeError(f"无法打开视频: {path}")
-    src_fps = float(cap.get(cv2.CAP_PROP_FPS) or target_fps or 24.0)
-    if src_fps <= 0:
-        src_fps = target_fps
-    frames_rgb: list[np.ndarray] = []
     try:
-        while True:
-            ok, bgr = cap.read()
-            if not ok:
-                break
-            frames_rgb.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+        if not cap.isOpened():
+            raise RuntimeError(f"无法打开视频: {path}")
+        rate = cap.get(cv2.CAP_PROP_FPS)
+        # Some containers estimate frame count from duration. Count without
+        # retaining pixels so the CFR fallback keeps the old sampling grid.
+        count = sum(1 for _ in iter(cap.grab, False))
+        if not count:
+            raise RuntimeError(f"视频为空或无法解码: {path}")
+        cap.release()
+        cap = cv2.VideoCapture(str(path))
+        indices = _cfr_indices(count, rate if rate > 0 else fps, fps, start, limit)
+        frames = (cap.retrieve()[1] for _ in iter(cap.grab, False))
+        return _selected_rgb(frames, indices, lambda bgr: cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB),
+                             int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
     finally:
         cap.release()
-    if not frames_rgb:
-        raise RuntimeError(f"视频为空或无法解码: {path}")
-
-    arr = np.stack(frames_rgb, axis=0)
-    if abs(src_fps - target_fps) > 0.05 and arr.shape[0] > 1:
-        dur = arr.shape[0] / src_fps
-        out_n = max(1, int(round(dur * target_fps)))
-        idx = np.clip(np.round(np.linspace(0, arr.shape[0] - 1, out_n)).astype(np.int64), 0, arr.shape[0] - 1)
-        arr = arr[idx]
-
-    if start_frame > 0:
-        arr = arr[start_frame:]
-    if max_frames is not None and arr.shape[0] > max_frames:
-        arr = arr[:max_frames]
-
-    tensor = torch.from_numpy(np.ascontiguousarray(arr)).float().div_(255.0)
-    audio = load_audio_file(path)
-    if audio is not None:
-        audio = slice_audio_for_frames(audio, start_frame, tensor.shape[0], target_fps)
-    return tensor, audio
 
 
-def load_audio_file(path: Path, sample_rate: int = 32000) -> dict | None:
+def load_video_file_resampled(path: Path, target_fps: float = 24.0,
+                              max_frames: int | None = None,
+                              start_frame: int = 0) -> tuple[torch.Tensor, dict | None]:
+    start = max(0, start_frame)
+    try:
+        import av
+
+        with av.open(str(path)) as video:
+            stream = video.streams.video[0]
+            indices = _video_indices(stream, video.demux(stream), target_fps, start, max_frames)
+        with av.open(str(path)) as video:
+            stream = video.streams.video[0]
+            arr = _selected_rgb(video.decode(stream), indices, lambda f: f.to_ndarray(format="rgb24"),
+                                stream.width, stream.height)
+    except (ImportError, OSError, ValueError, IndexError):
+        arr = _opencv_resampled(path, target_fps, start, max_frames)
+
+    tensor = torch.from_numpy(arr).float().div_(255.0)
+    if not len(arr):
+        return tensor, None
+    samples = (round(start / target_fps * 32000), round((start + len(arr)) / target_fps * 32000))
+    return tensor, load_audio_file(path, sample_range=samples)
+
+
+def load_audio_file(path: Path, sample_rate: int = 32000, *,
+                    sample_range: tuple[int, int] | None = None) -> dict | None:
     ffmpeg = find_ffmpeg()
-    cmd = [
-        ffmpeg, "-v", "error", "-nostdin", "-i", str(path),
-        "-vn", "-ac", "2", "-ar", str(sample_rate), "-f", "f32le", "pipe:1",
-    ]
+    cmd = [ffmpeg, "-v", "error", "-nostdin", "-i", str(path), "-vn"]
+    if sample_range is not None:
+        start, end = sample_range
+        cmd.extend(["-af", f"aresample={sample_rate},atrim=start_sample={start}:end_sample={end}"])
+    cmd.extend(["-ac", "2", "-ar", str(sample_rate), "-f", "f32le", "pipe:1"])
     proc = subprocess.run(cmd, capture_output=True, check=False)
     if proc.returncode != 0 or not proc.stdout:
         return None

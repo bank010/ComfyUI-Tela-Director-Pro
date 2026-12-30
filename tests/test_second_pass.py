@@ -137,6 +137,30 @@ class TestSecondPass(unittest.TestCase):
         self.assertEqual(size, (320, 224))
         self.assertIn("latent-upscaler=none:denoise=0.3:steps=4", options)
 
+    def test_spark_warmup_only_affects_stage_two(self):
+        self.assertEqual(TelaProSecondPass.INPUT_TYPES()["optional"]["spark_warmup"][1]["default"], -1)
+        self.direct(second_pass=self.build(spark_warmup=-1))
+        self.assertFalse(any("spark-warmup" in opt for opt in self.requests[0][1]))
+        for mode, fraction in (("split", 0), ("refine", .25), ("same_size", 1)):
+            spec = self.build(mode, spark_warmup=fraction)
+            with self.subTest(mode=mode), patch.object(runner, "probe_abi_and_version", return_value=("0.6.0", 5)):
+                *_, report = self.direct(second_pass=spec)
+                overrides = [opt for opt in self.requests[0][1] if "spark-warmup" in opt]
+                self.assertEqual(len(overrides), 1)
+                self.assertTrue(overrides[0].startswith("latent-upscaler="))
+                self.assertTrue(overrides[0].endswith(f":spark-warmup={fraction:g}"))
+                self.assertIn(f"Spark 预热 {fraction:g}", report)
+
+    def test_spark_warmup_requires_060_even_when_disabling_warmup(self):
+        with self.assertRaisesRegex(RuntimeError, r"0\.6\.0"):
+            self.direct(second_pass=self.build(spark_warmup=0))
+        self.assertFalse(self.requests)
+
+    def test_invalid_spark_warmup_is_rejected(self):
+        for warmup in (-2, -.5, 1.1, float("inf"), float("nan")):
+            with self.subTest(value=warmup), self.assertRaisesRegex(ValueError, "spark_warmup"):
+                self.build(spark_warmup=warmup)
+
     def test_conflicts_fail_before_sampling(self):
         for label, kwargs in (
             ("Spectral", dict(runtime_cfg={"spectral": "on"})),

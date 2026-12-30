@@ -392,6 +392,9 @@ def _prepare_features(exe: Path, engine: dict, segments: list[dict]) -> list[str
         notes.append("TaoMate-RefVSR 2×")
         if any(len(s.get("guides", ())) == 1 for s in segments):
             notes.append("单路视频直接放大原片，跳过第一阶段生成。LATENT 可能包含补边，成片请使用 images")
+    if any(opt.startswith("latent-upscaler=") and ":spark-warmup=" in opt
+           for s in segments for opt in s.get("extra_options", ())):
+        required = max(required, (0, 6, 0))
     if required != (0, 0, 0):
         ver, _ = probe_abi_and_version(exe)
         current = tuple(map(int, ver.split("."))) if ver != "unknown" else ()
@@ -515,8 +518,10 @@ def execute_shots(
             raise ValueError("音画续写请接 source_video 或 source_images，或在多段导演台启用衔接并勾选衔接上一组。")
         if any(s.swap_enabled for s in shots):
             raise ValueError("音画续写暂不支持人物替换。")
-        if second_pass is not None and extension.mode == "locked":
+        if second_pass is not None and extension.mode != "soft":
             raise ValueError("锁定续写不能同时使用二采，请将音画续写切换到 soft。")
+        if extension.mode == "latent" and (continuity == "off" or not any(s.continuity for s in shots[1:])):
+            raise ValueError("latent 续写需要在导演台启用衔接，并让至少一个后续素材组衔接上一组。单段视频请使用 locked。")
     if control:
         if second_pass is not None:
             raise ValueError("ControlNet 不支持二采，请断开 second_pass。")
@@ -525,6 +530,11 @@ def execute_shots(
         step_cache = ref_cache = "off"
 
     exe = find_executable()
+    if extension and (extension.mode == "latent" or extension.prefix_noise_aug):
+        # Fail before sampling a potentially long first shot on older runtimes.
+        version, _ = probe_abi_and_version(exe)
+        if version == "unknown" or tuple(map(int, version.split("."))) < (0, 6, 0):
+            raise RuntimeError(f"latent 续写和前缀加噪需要 Tela v0.6.0 或更高版本，当前 {version}。请先升级运行时。")
     lib_path = find_h3_library(exe)
     rt_root = runtime_root_from_executable(exe)
     tokenizer_dir = rt_root / "assets" / "qwen2-tokenizer"
@@ -583,7 +593,6 @@ def execute_shots(
             extra_options = (*extra_options, option)
             report_lines.append(note)
 
-        previous_frames: torch.Tensor | None = None
         cursor = 0
 
         def run_worker_batch(seg_payloads: list[dict], batch_tag: str) -> list[dict]:
@@ -627,6 +636,10 @@ def execute_shots(
                 manifest["engine"]["preview"] = opts["preview"]
             if second_pass is not None:
                 manifest["engine"]["second_pass"] = second_pass.mode
+            if (extension and extension.mode == "latent" and extension.include_audio
+                    and seg_payloads[0]["audio_mode"] != "none" and len(images_out) + 1 < len(shots)
+                    and shots[len(images_out) + 1].continuity):
+                manifest["engine"]["capture_audio_latent"] = True
             for note in _run_worker(exe, manifest, manifest_path):
                 if note not in report_lines:
                     report_lines.append(note)
@@ -638,6 +651,7 @@ def execute_shots(
                     a_arr = npz["audio"]
                     a_rate = int(npz["audio_rate"])
                     lat_arr = npz["latent"] if "latent" in npz else None
+                    audio_latent = npz["audio_latent"] if "audio_latent" in npz else None
                     sample_ms = float(npz["sample_ms"])
                     decode_ms = float(npz["decode_ms"])
                     peak_mb = int(npz["peak_bytes"]) // (1024 * 1024)
@@ -653,6 +667,7 @@ def execute_shots(
                         if a_arr.shape[0] > 0 else None
                     ),
                     "latent": torch.from_numpy(lat_arr).unsqueeze(0).contiguous() if lat_arr is not None else None,
+                    "audio_latent": torch.from_numpy(audio_latent) if audio_latent is not None else None,
                     "sample_ms": sample_ms,
                     "decode_ms": decode_ms,
                     "peak_mb": peak_mb,
@@ -693,7 +708,9 @@ def execute_shots(
                     f"{actual_f}f | dit={res['sample_ms']/1000:.1f}s dec={res['decode_ms']/1000:.1f}s peak={res['peak_mb']}MB"
                 )
         else:
+            previous_result = None
             for shot in shots:
+                previous_frames = previous_result["frames"] if previous_result is not None else None
                 ext_imgs = tuple(shared_images)
                 ext_vids = tuple(shared_videos)
                 ext_first = None
@@ -727,7 +744,7 @@ def execute_shots(
                     (previous_frames is None and extension.source is not None)
                     or (previous_frames is not None and continuity != "off" and shot.continuity)
                 ):
-                    carry, note = extension.prepare(payload, work_dir, previous_frames, audios_out[-1] if audios_out else None)
+                    carry, note = extension.prepare(payload, work_dir, previous_result)
                     report_lines.append(note)
                 if write_control:
                     payload.setdefault("extra_options", []).extend(write_control(shot, carry))
@@ -735,7 +752,7 @@ def execute_shots(
                 if carry:
                     trim_extension(res, carry, shot.frames)
                 actual_f = int(res["frames"].shape[0])
-                previous_frames = res["frames"]
+                previous_result = res
                 images_out.append(res["frames"])
                 audios_out.append(res["audio"])
                 if res["latent"] is not None:

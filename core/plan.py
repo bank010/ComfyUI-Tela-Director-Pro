@@ -103,6 +103,7 @@ class SecondPass:
     lowres_scale: float
     second_steps: int
     denoise: float
+    spark_warmup: float = -1.0
 
     def plan(self, target: TimelineLayout, steps: int) -> tuple[TimelineLayout, str, str]:
         """Tela receives the first pass size. The Director always describes the final video."""
@@ -126,6 +127,9 @@ class SecondPass:
             detail = f"{steps}+{self.second_steps} 步，denoise={self.denoise:g}"
 
         option = f"latent-upscaler={self.upscaler or 'none'}:{schedule}{size}"
+        if self.spark_warmup >= 0:
+            option += f":spark-warmup={self.spark_warmup:g}"
+            detail += f"，Spark 预热 {self.spark_warmup:g}"
         note = (f"二采 {self.mode} · {first.width}×{first.height} → {target.width}×{target.height} · {detail}")
         if self.upscaler:
             note += f" · {self.upscaler.name}"

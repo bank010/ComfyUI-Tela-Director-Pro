@@ -10,10 +10,16 @@
 
 ## 视频选项与局部重绘
 
-Pro 0.3.9 搭配 Tela v0.5.26。将所需选项通过 `video_options` 串联，最后接入导演台、T2V、I2V 或 Ref2V。
+Pro 0.3.10 搭配 Tela v0.6.2。导演台读取可变帧率参考视频文件时，按时间戳选帧并同步裁切音轨。固定帧率素材沿用原有取帧规则。
+
+下列选项可通过 `video_options` 串联，最后接入导演台、T2V、I2V 或 Ref2V。二采单独接导演台的 `second_pass`。
 
 - **Extend** 接 `source_video` 或 `source_images`（可配 `source_audio`）。不接素材时，在导演台启用衔接并勾选“衔接上一组”。带声锁定至少需要 39 帧，搭配二采请选择 `soft`。
+  - Tela v0.6.0 起，可选 `latent` 在多段导演台复用上段片尾的音画潜变量，跳过重新编码。若上段已裁掉续写重叠和补帧，改用实际输出的片尾锁定衔接，报告中会标明。
+  - `locked` 和 `latent` 可设置 `prefix_noise_aug`（0–0.5）。默认 0 关闭，试用时可从 0.05 开始。该参数只给续写引导加噪，保留原片尾。
+- **Second Pass** 的 `spark_warmup` 只控制二采阶段的 Spark 预热比例。默认 -1 沿用引擎设置。0 关闭预热，1 表示二采全程使用密集注意力。自定义值需要 Tela v0.6.0 或更高版本。
 - **ControlNet** 将 H3 Fun ControlNet-Union 的 pruned 权重放入 `models/model_patches/`，选择对应的 INT8 或 BF16 底模。接 `control_image` 或 `control_video`，关闭二采。
+  - Tela v0.6.2 起支持不同的 AdaLN 秩。ControlNet 权重需要与底模的秩一致。
 - **Preview** 选 `linear` 即可预览，无需下载额外模型。
 - **Negative Prompt** 在 CFG 大于 1 时填写负面词，已有的分段负面词优先。
 - **Video Inpaint** 单独连接模型、CLIP、两路 VAE、`images` 和 `mask`。遮罩可用单张或逐帧输入，白色重绘，黑色保留。将源视频的 `fps` 接到 `frame_rate`，原声接到 `audio`。该节点的 `video_options` 仅支持预览和负面词。
@@ -26,7 +32,7 @@ Pro 0.3.9 搭配 Tela v0.5.26。将所需选项通过 `video_options` 串联，�
 
 ### 通过独立节点复用预编码素材
 
-1. 将 [Tela RefMod](https://github.com/sfumato-ai/tela/blob/v0.5.26/docs/cli.md#reusable-latent-modules-tela-refmod--refmod) 预编码的图片、视频或声音文件放到 `ComfyUI/models/refmods/`，刷新模型列表。支持单份和组合包格式的 `.safetensors`。普通图片和视频仍接原有输入。
+1. 将 [Tela RefMod](https://github.com/sfumato-ai/tela/blob/v0.6.2/docs/cli.md#reusable-latent-modules-tela-refmod--refmod) 预编码的图片、视频或声音文件放到 `ComfyUI/models/refmods/`，刷新模型列表。支持单份和组合包格式的 `.safetensors`。普通图片和视频仍接原有输入。
 2. 在 **Tela Pro RefMod** 中选文件。强度 `strength` 范围为 0–1，0 跳过该文件。`copies` 默认为 1，最多 10。更多副本会增加上下文和显存开销。多个文件可串接到下一个 RefMod 的 `previous`。选用 [MiniMaxH3Mod](https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod) 时，可将加载器的 `mods` 接入同名输入，沿用已选择的成员、强度和副本数。
 3. 将 `refmods` 接到 **Ref2V** 或 **Shot Group**，仅作用于当前片段。相同素材重复连接会叠加。导演台任务选择 `ref2v`。Viggle Remake 可用视觉 RefMod 搭配一路引导视频。静音时引擎忽略声音参考。
 
@@ -44,7 +50,7 @@ Pro 0.3.9 搭配 Tela v0.5.26。将所需选项通过 `video_options` 串联，�
 
 ## 引擎功能和使用限制
 
-Tela v0.5.26 的进度条按引擎提供的阶段权重显示采样和放大进度。多段衔接时每段占全片相同比例，完成一段后继续累计。
+Tela v0.5.26 起，进度条按引擎提供的阶段权重显示采样和放大进度。多段衔接时每段占全片相同比例，完成一段后继续累计。
 
 | 功能 | 在 ComfyUI 中如何使用 |
 |---|---|

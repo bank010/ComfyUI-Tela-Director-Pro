@@ -40,15 +40,23 @@ class TelaProSecondPass:
                     "tooltip": "仅 refine 和 same_size 生效。越低越贴近一采画面。split 沿用原噪声日程。",
                 }),
             },
+            "optional": {
+                "spark_warmup": ("FLOAT", {
+                    "default": -1.0, "min": -1.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "仅调整二采的 Spark 预热比例。-1 沿用引擎设置，0 关闭预热，1 全程密集注意力。自定义比例需 Tela v0.6.0 或更高版本。",
+                }),
+            },
         }
 
-    def build(self, mode, upscaler="none", lowres_scale=0.6, second_steps=2, denoise=0.5):
+    def build(self, mode, upscaler="none", lowres_scale=0.6, second_steps=2, denoise=0.5, spark_warmup=-1.0):
         if mode == "off":
             return (None,)
         if mode not in ("split", "refine", "same_size"):
             raise ValueError("未知二采模式，请选择 split、refine、same_size 或 off。")
         if not 1 <= second_steps <= 100 or not 0 < denoise <= 1 or not 0.5 <= lowres_scale < 1:
             raise ValueError("请检查二采步数、降噪强度和一采比例。")
+        if spark_warmup != -1 and not 0 <= spark_warmup <= 1:
+            raise ValueError("二采 spark_warmup 请填 -1（沿用引擎设置）或 0 到 1 之间的比例。")
         path = None
         if mode != "same_size":
             if upscaler == "none":
@@ -64,4 +72,4 @@ class TelaProSecondPass:
                 if ("conv_in.weight" not in keys or
                         weights.get_slice("conv_in.weight").get_shape()[1:] != [24, 3, 3, 3]):
                     raise ValueError(f"{path.name} 不是 H3 3D 潜空间放大模型。")
-        return (SecondPass(mode, path, lowres_scale, second_steps, denoise),)
+        return (SecondPass(mode, path, lowres_scale, second_steps, denoise, spark_warmup),)

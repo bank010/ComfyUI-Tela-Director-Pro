@@ -159,7 +159,28 @@ def _engine_error(lib, engine, operation: str) -> RuntimeError:
     return RuntimeError(f"Tela {operation} failed: {detail}")
 
 
-def _save_output(lib, engine, out: Outputs, path: str) -> None:
+def _audio_latent(lib, engine) -> np.ndarray | None:
+    """Borrow the last render's normalized H3 audio latent until the engine advances."""
+    query = getattr(lib, "tela_get_audio_latent", None)
+    if query is None:
+        return None
+    data = c.POINTER(c.c_float)()
+    count, dims, rank = c.c_size_t(), (c.c_int * 4)(), c.c_int()
+    if query(engine, c.byref(data), c.byref(count), dims, c.byref(rank)):
+        raise _engine_error(lib, None, "get_audio_latent")
+    if not data and count.value == rank.value == 0:
+        return None
+    shape = tuple(dims[:3])
+    if (not data or rank.value != 3 or shape[:2] != (32, 2)
+            or shape[2] <= 0 or math.prod(shape) != count.value):
+        raise RuntimeError(f"Tela returned invalid audio latent: rank={rank.value}, shape={shape}, floats={count.value}")
+    latent = np.ctypeslib.as_array(data, shape=shape)
+    if not np.isfinite(latent).all():
+        raise RuntimeError("Tela returned non-finite audio latent values")
+    return latent
+
+
+def _save_output(lib, engine, out: Outputs, path: str, *, capture_audio_latent: bool = False) -> None:
     # Native buffers belong to the engine. Save synchronously before set,
     # render or free_vram can invalidate them, avoiding a second video copy.
     if not out.frames or min(out.frame_count, out.height, out.width) <= 0:
@@ -191,6 +212,10 @@ def _save_output(lib, engine, out: Outputs, path: str) -> None:
         if not out.latent or min(shape) <= 0 or math.prod(shape) != out.latent_floats:
             raise RuntimeError(f"Tela returned invalid latent: shape={shape}, floats={out.latent_floats}")
         save_dict["latent"] = np.ctypeslib.as_array(out.latent, shape=shape)
+    if capture_audio_latent:
+        latent = _audio_latent(lib, engine)
+        if latent is not None:
+            save_dict["audio_latent"] = latent
     np.savez(path, **save_dict)
 
 
@@ -375,7 +400,8 @@ def _run_job(manifest_path: Path) -> None:
             out = Outputs()
             if lib.h3_render(engine, c.byref(inputs), c.byref(out)):
                 raise _engine_error(lib, engine, "render")
-            _save_output(lib, engine, out, seg["output_npz"])
+            _save_output(lib, engine, out, seg["output_npz"],
+                         capture_audio_latent=abi == 5 and engine_cfg.get("capture_audio_latent") is True)
             if get_pass is not None:
                 write_progress({"percent": 100, "segment": current_seg_idx, "segments": total_segments})
             if job.get("clear_vram_between_segments") and idx + 1 < len(segments):
