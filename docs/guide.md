@@ -8,9 +8,20 @@
 - 使用 `shot_groups` 时按每个积木的接线识别类型。首帧或尾帧优先使用 I2V，参考图、视频、音频或 RefMod 使用 Ref2V，只有提示词时使用 T2V。
 - 通过 API 设置 `segments[].taskType`，取值为 `t2v`、`i2v` 或 `ref2v`。为兼容旧工作流，仍需传入 `task_type`，仅在某段未指定类型时生效。
 
+## LoRA 高级控制
+
+将 **Tela Pro LoRA Advanced** 串在 H3 模型加载器与导演台的 `model` 之间。每个节点选一个 LoRA，所有分段共用。也可用于 Tela Pro 的单段视频、H3 图像和 FaceFix。权重由 Tela 加载，仅对 Tela 节点生效。
+
+- **普通用法** 保持 `sigma_min=0`、`sigma_max=1`，留空 `blocks`。只调 `strength_model` 即可。选择 `none` 或强度设为 `0` 可跳过该节点。
+- **限制去噪阶段** 需要 Tela v0.6.3 或更新版本。采样通常从高噪声走向低噪声。下限设为 `0.7`、上限设为 `1` 时，只在 sigma 落入这个区间的采样步生效，包含两端。具体步数取决于采样日程。
+- **限制层号** 同样需要 v0.6.3。H3 层号为 `0..49`，可填 `0..9,15,20..29`。限制 sigma 且层号留空时，自动选择全部 50 个块，跳过无法随采样步切换的块外权重。
+- **搭配加速 LoRA** 建议用原生 `LoraLoaderModelOnly` 全程加载加速 LoRA，再串联高级节点调节风格或角色 LoRA。若想限制已加载的 LoRA，请把原节点换成高级节点，否则全程和限时权重会叠加。
+
+限制 sigma 时，引擎会停用 LiteCa、参考缓存和块复用，生成可能变慢。可以从 `report` 输出核对实际传入的范围和层号。
+
 ## 视频选项与局部重绘
 
-Pro 0.3.10 搭配 Tela v0.6.2。导演台读取可变帧率参考视频文件时，按时间戳选帧并同步裁切音轨。固定帧率素材沿用原有取帧规则。
+导演台读取可变帧率参考视频文件时，按时间戳选帧并同步裁切音轨。固定帧率素材沿用原有取帧规则。
 
 下列选项可通过 `video_options` 串联，最后接入导演台、T2V、I2V 或 Ref2V。二采单独接导演台的 `second_pass`。
 
@@ -32,7 +43,7 @@ Pro 0.3.10 搭配 Tela v0.6.2。导演台读取可变帧率参考视频文件时
 
 ### 通过独立节点复用预编码素材
 
-1. 将 [Tela RefMod](https://github.com/sfumato-ai/tela/blob/v0.6.2/docs/cli.md#reusable-latent-modules-tela-refmod--refmod) 预编码的图片、视频或声音文件放到 `ComfyUI/models/refmods/`，刷新模型列表。支持单份和组合包格式的 `.safetensors`。普通图片和视频仍接原有输入。
+1. 将 [Tela RefMod](https://github.com/sfumato-ai/tela/blob/v0.6.3/docs/cli.md#reusable-latent-modules-tela-refmod--refmod) 预编码的图片、视频或声音文件放到 `ComfyUI/models/refmods/`，刷新模型列表。支持单份和组合包格式的 `.safetensors`。普通图片和视频仍接原有输入。
 2. 在 **Tela Pro RefMod** 中选文件。强度 `strength` 范围为 0–1，0 跳过该文件。`copies` 默认为 1，最多 10。更多副本会增加上下文和显存开销。多个文件可串接到下一个 RefMod 的 `previous`。选用 [MiniMaxH3Mod](https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod) 时，可将加载器的 `mods` 接入同名输入，沿用已选择的成员、强度和副本数。
 3. 将 `refmods` 接到 **Ref2V** 或 **Shot Group**，仅作用于当前片段。相同素材重复连接会叠加。导演台任务选择 `ref2v`。Viggle Remake 可用视觉 RefMod 搭配一路引导视频。静音时引擎忽略声音参考。
 
@@ -81,11 +92,12 @@ models/vae/flux2-vae.safetensors
 默认使用 12 步 Euler。宽高都为 0 时，文生图输出 1024×1024，编辑时按画布或首张参考图确定尺寸。参考图编辑可用 `snapback=on` 保持背景。局部重绘接入 `canvas_image` 和 `mask`，白色区域重绘。图片 FaceFix 也需同时接入这两项。
 
 
-## 节点总览（共 19 个节点）
+## 节点总览（共 20 个节点）
 
 | 节点名 | 作用说明 |
 |---|---|
 | **`Tela Pro Director (多段导演台)`** | 在一条时间轴上混排文生、首尾帧图生和参考生视频，逐段设置类型、时长、声音与衔接，也可接入 `shot_groups` 积木链 |
+| **`Tela Pro LoRA Advanced (LoRA 高级控制)`** | 串在 H3 模型与导演台之间，按噪声范围和层号控制单个 LoRA |
 | **`Tela Pro Second Pass (二采)`** | 接入导演台 `second_pass`，选择分段采样、放大后细化或原尺寸二采 |
 | **`Tela Pro Extend (音画续写)`** | 用已有视频或上一段的结尾续写，仅输出新增内容 |
 | **`Tela Pro ControlNet (结构控制)`** | 用预处理好的姿态、深度或边缘图控制画面，支持逐帧输入 |

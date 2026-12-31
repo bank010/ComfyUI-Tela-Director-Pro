@@ -19,7 +19,7 @@ from .plan import MAX_REF_IMAGES, SecondPass, ShotSpec, TimelineLayout, sampling
 from .preview import read_preview
 from .refmods import prepare_refmods
 from .spectral import spectral_for_version, validate_spectral
-from ..io_lib.comfy_bridge import resolve_from_comfy_objects
+from ..io_lib.comfy_bridge import get_model_loras, resolve_from_comfy_objects
 from ..io_lib.media_io import (
     audio_dict_to_pcm_f32,
     ensure_ffmpeg_shim_dir,
@@ -395,6 +395,11 @@ def _prepare_features(exe: Path, engine: dict, segments: list[dict]) -> list[str
     if any(opt.startswith("latent-upscaler=") and ":spark-warmup=" in opt
            for s in segments for opt in s.get("extra_options", ())):
         required = max(required, (0, 6, 0))
+    for index, spec in enumerate(engine.get("loras") or (), 1):
+        modifiers = [part for part in spec.split(":") if part.startswith(("sigma=", "blocks="))]
+        if modifiers:
+            required = max(required, (0, 6, 3))
+            notes.append(f"LoRA #{index} · " + " · ".join(modifiers))
     if required != (0, 0, 0):
         ver, _ = probe_abi_and_version(exe)
         current = tuple(map(int, ver.split("."))) if ver != "unknown" else ()
@@ -1028,7 +1033,7 @@ def _h3_image_models(model, clip, vae_obj, need_ref_enc: bool) -> dict:
     if clip_patcher is None:
         raise ValueError("CLIP 对象缺少 patcher，请使用 ComfyUI CLIPLoader(type=minimax)")
     te_path = _extract_path_from_patcher(clip_patcher, "CLIP (CLIPLoader)")
-    resolved_loras = list(getattr(model, "_tela_pro_loras", ()) or ())
+    resolved_loras = list(get_model_loras(model))
 
     image_vae_val = "auto"
     vvae_path = ""

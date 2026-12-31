@@ -15,6 +15,7 @@ from .nodes.director_nodes import (
     TelaProTextToVideo,
 )
 from .nodes.ideogram import TelaProIdeogram
+from .nodes.lora import TelaProLoRAAdvanced
 from .nodes.frame_pins import TelaProFramePins
 from .nodes.refmods import TelaProRefMod, register_refmods
 from .nodes.second_pass import TelaProSecondPass
@@ -41,6 +42,7 @@ except Exception as _exc:
     _log.debug("HTTP routes registration deferred: %s", _exc)
 
 NODE_CLASS_MAPPINGS = {
+    "TelaProLoRAAdvanced": TelaProLoRAAdvanced,
     "TelaProExtend": TelaProExtend,
     "TelaProControlNet": TelaProControlNet,
     "TelaProVideoInpaint": TelaProVideoInpaint,
@@ -63,6 +65,7 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "TelaProLoRAAdvanced": "Tela Pro LoRA Advanced (LoRA 高级控制)",
     "TelaProExtend": "Tela Pro Extend (音画续写)",
     "TelaProControlNet": "Tela Pro ControlNet (结构控制)",
     "TelaProVideoInpaint": "Tela Pro Video Inpaint (视频局部重绘)",

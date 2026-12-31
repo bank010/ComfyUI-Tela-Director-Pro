@@ -9,10 +9,29 @@ from tempfile import mkdtemp
 log = logging.getLogger("ComfyUI-Tela-Director-Pro.comfy_bridge")
 
 _PATCHED_LORAS = False
+_LORA_KEY = "_tela_pro_loras"
+
+
+def get_model_loras(model) -> tuple[str, ...]:
+    """ModelPatcher copies attachments on clone. Older patchers used an attribute."""
+    get = getattr(model, "get_attachment", None)
+    specs = get(_LORA_KEY) if callable(get) else None
+    if specs is None:
+        specs = getattr(model, _LORA_KEY, ())
+    return tuple(specs or ())
+
+
+def set_model_loras(model, specs) -> None:
+    stack = tuple(specs)
+    setter = getattr(model, "set_attachments", None)
+    if callable(setter) and callable(getattr(model, "get_attachment", None)):
+        setter(_LORA_KEY, stack)
+    else:
+        setattr(model, _LORA_KEY, stack)
 
 
 def install_lora_tracker_hook() -> None:
-    """Wrap comfy.sd.load_lora_for_models once so LoraLoader / LoraLoaderModelOnly record file paths onto ModelPatcher."""
+    """Track the native LoraLoader and LoraLoaderModelOnly on the MODEL branch."""
     global _PATCHED_LORAS
     if _PATCHED_LORAS:
         return
@@ -30,15 +49,17 @@ def install_lora_tracker_hook() -> None:
 
     def wrapped_load_lora(self, model, clip, lora_name, strength_model, strength_clip):
         m_out, c_out = orig_load_lora(self, model, clip, lora_name, strength_model, strength_clip)
-        if strength_model != 0 and m_out is not None and lora_name:
+        if m_out is not None and m_out is not model:
             try:
-                import folder_paths
-                lpath = str(Path(folder_paths.get_full_path_or_raise("loras", lora_name)).resolve())
-                prev = list(getattr(model, "_tela_pro_loras", ()) or ())
-                prev.append(f"{lpath}:{float(strength_model):g}:branch")
-                m_out._tela_pro_loras = tuple(prev)
+                stack = get_model_loras(model)
+                if strength_model != 0 and lora_name:
+                    from .paths import resolve_model_path
+                    lpath = resolve_model_path("loras", lora_name)
+                    stack += (f"{lpath}:{float(strength_model):g}:branch",)
+                if stack:
+                    set_model_loras(m_out, stack)
             except Exception:
-                pass
+                log.warning("未能记录原生 LoRA 路径，Tela 可能无法使用该 LoRA。", exc_info=True)
         return (m_out, c_out)
 
     comfy_nodes.LoraLoader.load_lora = wrapped_load_lora
@@ -78,7 +99,7 @@ def resolve_from_comfy_objects(model, clip, video_vae, audio_vae) -> tuple[Path,
         raise ValueError("audio_vae 对象缺少 patcher，请使用 ComfyUI VAELoader")
     avae_path = _extract_path_from_patcher(avae_patcher, "audio_vae (VAELoader)")
 
-    loras = list(getattr(model, "_tela_pro_loras", ()) or ())
+    loras = list(get_model_loras(model))
     if getattr(model, "patches", None) and not loras:
         # Fallback: user applied a custom patcher or LoRA before our hook; dump delta or warn clearly
         log.warning("检测到 MODEL 上存在 LoRA patches，但未经过 LoraLoader 记录路径；如加速效果未生效请确认使用官方 LoraLoader / LoraLoaderModelOnly。")

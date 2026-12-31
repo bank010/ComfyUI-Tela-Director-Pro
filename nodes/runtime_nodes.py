@@ -36,7 +36,7 @@ class TelaProCheckRuntime:
                 }),
                 "version": ("STRING", {
                     "default": "latest",
-                    "tooltip": "要安装的 Tela 版本号：填 latest 安装最新版，也可填 v0.6.2。自动安装开启时，明确指定版本会切换至该版本。",
+                    "tooltip": "要安装的 Tela 版本号：填 latest 安装最新版，也可填 v0.6.3。自动安装开启时，明确指定版本会切换至该版本。",
                 }),
             },
             "optional": {
